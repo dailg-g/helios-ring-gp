@@ -1,0 +1,8 @@
+# .gitignore for Helios Ring: Zero-G
+docs/
+out/
+*.tar.gz
+wallet.json
+.DS_Store
+Thumbs.db
+node_modules/
