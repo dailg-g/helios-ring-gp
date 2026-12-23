@@ -1,16 +1,17 @@
-import { GRID, PODIUM, RACE, TAU, TEAMS, TURBO, HERO, WINDOWS, INK, PINE, PAPER, RED,
+import { GRID, PODIUM, RACE, TAU, TEAMS, TURBO, TAGLINE, FEATURES, HERO, WINDOWS, INK, PINE, PAPER, RED,
   IVORY, TEAL, JADE, GOLD, clamp, delta, mix, smoothstep, wrap } from './config.js';
 import { createRng } from './random.js';
 import { add, blend, blendAxis, cross, dot, kartFrame, onGripStrip, roadPoint, sampleShortcutFrame, sampleTrackFrame, unit } from './track.js';
 import { buildKartMesh, Mesh } from './kartGeometry.js';
-import { kartPose } from './physics.js';
+import { kartPose, slipstreamLeader } from './physics.js';
 
 export function createGlRenderer(canvas, track) {
+  if (canvas.ownerDocument) canvas.ownerDocument.title='HELIOS — '+TAGLINE+' ('+FEATURES+')';
   const gl = canvas.getContext('webgl2', {
     alpha: false, antialias: true, preserveDrawingBuffer: true
   });
   if (!gl) throw new Error('WebGL2 is unavailable. Enable hardware acceleration and reload.');
-  const sky = linkProgram(gl, skyVertex, skyFragment, ['uClock','uView','uAspect','uPaper','uSun','uStyle']);
+  const sky = linkProgram(gl, skyVertex, skyFragment, ['uClock','uView','uAspect','uPaper','uSun','uStyle','uEclipse']);
   const overlay=linkProgram(gl,skyVertex,printFragment,['uPrint']);
   const print=gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D,print);
@@ -26,7 +27,7 @@ export function createGlRenderer(canvas, track) {
   gl.clearColor(.23,.15,.106,1);
   const solid = linkProgram(gl, meshVertex, meshFragment,
     ['uOrigin','uBasis','uEye','uView','uFocus','uFlash','uAspect','uOrtho',
-      'uLight','uTint','uPaper','uFog','uInk']);
+      'uLight','uTint','uPaper','uFog','uInk','uDeckShade']);
   const assets = new Map();
   function upload(mesh, dynamic) {
     const buffer = gl.createBuffer();
@@ -56,7 +57,7 @@ export function createGlRenderer(canvas, track) {
     renderer.track=track;
   }
   const stream = upload(null,true);
-  let blendMode = '';
+  let blendMode = '', deckShade=0;
   function begin(view,race,rect) {
     const [left,top,w,h]=rect;
     const scale=canvas.width/1280;
@@ -71,11 +72,13 @@ export function createGlRenderer(canvas, track) {
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.useProgram(sky.program);
     const weather=race.weather;
+    deckShade=weather.deckShade||0;
     const paper=[1,3,5].map(i=>parseInt(weather.paper.slice(i,i+2),16)/255);
     gl.uniform3fv(sky.uPaper,paper);
     gl.uniform2fv(sky.uSun,weather.sun);
     gl.uniform1f(sky.uAspect,w/h);
     gl.uniform1f(sky.uStyle,view.ortho?-1:race.track.id);
+    gl.uniform1f(sky.uEclipse,weather.name==='ECLIPSE'?1:0);
     gl.uniform1f(sky.uClock, race.clock);
     gl.uniformMatrix3fv(sky.uView,false,[...view.X,...view.Y,...view.Z]);
     gl.bindVertexArray(skyTriangle);
@@ -110,11 +113,14 @@ export function createGlRenderer(canvas, track) {
         gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
       }
     }
+    // The printed road bypasses toon lighting. Shade its ink separately from lamps and FX.
+    if (deckShade && mesh===renderer.world.deck) gl.uniform1f(solid.uDeckShade,deckShade);
     gl.uniform1f(solid.uFlash, flash);
     gl.uniform3fv(solid.uOrigin,pose.p);
     gl.uniformMatrix3fv(solid.uBasis,false,[...pose.N,...pose.B,...pose.T]);
     gl.bindVertexArray(asset.vao);
     gl.drawArrays(gl.TRIANGLES,0,asset.count);
+    if (deckShade && mesh===renderer.world.deck) gl.uniform1f(solid.uDeckShade,0);
     if (outline) {
       gl.enable(gl.CULL_FACE);
       gl.frontFace(gl.CW);
@@ -166,8 +172,8 @@ function drawMapView({world,begin,draw},race,rect) {
   const X=[Math.cos(yaw),0,-Math.sin(yaw)];
   const Z=blendAxis([Math.sin(yaw),0,Math.cos(yaw)],up,-.79);
   const Y=cross(Z,X);
-  const ortho=Math.max(plan.w,plan.h)*.49;
-  const eye=add(add(add([plan.x,14,plan.z],Z,-340),Y,ortho*.065),X,-ortho*.77);
+  const ortho=Math.max(plan.w,plan.h)*.46;
+  const eye=add(add(add([plan.x,14,plan.z],Z,-340),Y,ortho*.065),X,-ortho*.87);
   begin({eye,X,Y,Z,ortho},race,rect);
   draw(world.map);
 }
@@ -178,7 +184,7 @@ function drawStandingsView({world,begin,draw},race,rect) {
   const B=[0,.91,.415], fore=[0,-.415,.91];
   const T=blendAxis(fore,identity.N,a), N=cross(B,T);
   for (const k of race.order) {
-    const p=[-13.25,(74-41-(k.place-1)*21)/7.4,26];
+    const p=[-14.42,(68-36-(k.place-1)*20)/6.8,26];
     draw(world.cars[k.pilot],{p,N,B,T},'opaque',0,true);
   }
 }
@@ -205,6 +211,7 @@ function drawRaceView(renderer,race,rect,mini) {
     draw(world.cars[k.pilot],pose,'opaque',flash,true);
     const floor=surfaceUnderKart(race.track,k);
     drawThrustersAndShadows(transparent,light,race,k,pose,floor);
+    if (!mini && k.slip>.25) drawSlipstream(transparent,race,k,pose);
     if (k.shield > 0) drawPhaseShield(transparent,light,floor,race.clock,view);
   }
   const crystals=new Mesh();
@@ -323,7 +330,7 @@ uniform float uClock;
 uniform mat3 uView;
 uniform vec3 uPaper;
 uniform vec2 uSun;
-uniform float uAspect,uStyle;
+uniform float uAspect,uStyle,uEclipse;
 
 float hash(vec2 p){
   vec3 h = fract(p.xyx * vec3(.1031,.1030,.0973));
@@ -339,15 +346,43 @@ void main(){
     float r=length(v);
     vec3 gold=vec3(.898,.682,.196), rust=vec3(.784,.294,.192);
     sky*=1.-.041*q.y;
-    if(abs(r-.179)<.002 || abs(r-.194)<.001)sky=mix(sky,rust,.66);
-    if(r<.156) sky=mix(gold,rust,.23+step(v.y,0.)*.42);
-    if(r<.156 && v.y<0. && fract(v.y*31.)<.2)sky=uPaper;
-    vec2 belt=mat2(.968,-.25,.25,.968)*v;
-    float ring=length(belt*vec2(1.,5.4));
-    if((belt.y<0.||r>.156) && abs(ring-.298)<.017)sky=rust;
+    if(uEclipse>.5){
+      const float radius=.064;
+      float edge=r-radius, halo=max(0.,edge);
+      float aa=max(.00045,.68*fwidth(r));
+      float arc=smoothstep(-.22,.96,dot(v,vec2(.68,-.733))/radius);
+      vec3 moon=vec3(23.,49.,49.)/255.;
+      sky=mix(sky,moon,.24*smoothstep(.52,1.,q.y));
+      sky=mix(sky,vec3(.99,.49,.17),.65*exp(-halo*halo*215.));
+      sky=mix(sky,vec3(1.,.76,.26),.88*exp(-halo*41.));
+      sky=mix(sky,vec3(1.,.91,.59),(.56+.41*arc)*exp(-halo*119.));
+      float rim=smoothstep(-aa,aa,edge);
+      float crescent=rim-smoothstep(-aa,aa,edge-.0037*arc);
+      sky=mix(moon,sky,rim);
+      sky=mix(sky,vec3(1.,.95,.72),crescent);
+      // Shared horizontal screen across the lower moon and the outer corona.
+      float low=smoothstep(.0,.061,-v.y);
+      float line=abs(fract(v.y/.0095+.5)-.5)*.0095;
+      float width=.00075+.0007*low;
+      float ink=(1.-smoothstep(width-aa,width+aa,line))*smoothstep(.0,.009,-v.y);
+      vec3 honey=vec3(1.,.84,.47);
+      sky=mix(sky,honey,ink*(.31+.38*low)*(1.-smoothstep(-.005,-.001,edge)));
+      float fringe=smoothstep(.003,.016,edge)*(1.-smoothstep(.033,.061,edge));
+      sky=mix(sky,rust,.34*fringe*ink);
+      float etch=abs(edge-.015);
+      sky=mix(sky,honey,.72*(1.-smoothstep(.0006-aa,.0006+aa,etch)));
+      sky=mix(sky,moon,.35*(1.-smoothstep(.0005-aa,.0005+aa,abs(edge-.022))));
+    }else{
+      if(abs(r-.179)<.002 || abs(r-.194)<.001)sky=mix(sky,rust,.66);
+      if(r<.156) sky=mix(gold,rust,.23+step(v.y,0.)*.42);
+      if(r<.156 && v.y<0. && fract(v.y*31.)<.2)sky=uPaper;
+      vec2 belt=mat2(.968,-.25,.25,.968)*v;
+      float ring=length(belt*vec2(1.,5.4));
+      if((belt.y<0.||r>.156) && abs(ring-.298)<.017)sky=rust;
+    }
     float u=q.x*uAspect+.28*yaw+.003*uClock;
     float mountains=abs(fract(u*2.9)-.5)+.54*abs(fract(u*6.1)-.5);
-    vec3 coast=uStyle==1.?vec3(.43,.45,.42):vec3(.13,.4,.36);
+    vec3 coast=uEclipse>.5?vec3(.13,.26,.25):uStyle==1.?vec3(.43,.45,.42):vec3(.13,.4,.36);
     if(q.y<.54+.24*mountains)sky=mix(uPaper,coast,.19);
     if(q.y<.33+.21*abs(sin(u*7.7)))sky=mix(uPaper,coast,.37);
     if(q.y<.28)sky=mix(uPaper,coast,.54);
@@ -398,7 +433,7 @@ in vec3 vDelta;
 in vec4 vTint;
 flat in float vMat;
 uniform float uFlash;
-uniform float uFog,uInk;
+uniform float uFog,uInk,uDeckShade;
 uniform vec3 uLight,uTint,uPaper;
 out vec4 pixel;
 void main(){
@@ -407,6 +442,8 @@ void main(){
   if(uInk>0.){
     color=vec3(59.,38.,27.)/255.;
     alpha=1.;
+  } else if(vMat==1.){
+    color*=1.-uDeckShade;
   } else if(vMat==2. || vMat==3.){
     float r = dot(vNormal.xy,vNormal.xy);
     alpha *= vMat==2. ? .32*pow(max(0.,1.-sqrt(r)),3.) : 1.-smoothstep(.08,1.,r);
@@ -484,7 +521,7 @@ function buildLandscape(mesh,track) {
   if (track.id===1) {
     const bank=sampleTrackFrame(track,track.markers[2]+3);
     for (const [d,s,top,r] of [[23,28,12,3.5],[32,28,9,3.8],[33,37,16,4.8],
-      [24,40,13,3.7],[16,43,11,3.6],[22,52,19,5.2],[39,47,24,5],[14,60,16,4.5]]) {
+      [24,40,13,3.7],[16,43,10,3.6],[22,52,12,5.2],[39,47,24,5],[14,60,12,4.5]]) {
       const p=roadPoint(bank,d,0,s);
       const rock=[p[0],top,p[2]];
       mesh.tube(add(rock,up,-28),up,r,56,6,top>14?'#785247':'#905438');
@@ -495,19 +532,21 @@ function buildLandscape(mesh,track) {
   if (track.id===2) {
     const bend=sampleTrackFrame(track,track.entry-7);
     const axle=unit(cross(bend.N,up));
-    for(const [d,y,r] of [[-18.5,21,3.55],[-26.5,21,2.9]]) {
-      const center=roadPoint(bend,d,0,21);
+    for(const [d,y,r,reach] of [[-18.5,21,3.55,21],[-26.5,21,2.9,21],[-32,24,6.8,42]]) {
+      const center=roadPoint(bend,d,0,reach);
       center[1]=y;
       const post=add(center,axle,1.2);
       mesh.bar(post,add(post,up,-38),1.27,steel);
       mesh.tube(center,axle,.29*r,3,12,INK);
       mesh.tube(add(center,axle,-1.51),axle,.18*r,.2,12,GOLD);
+      mesh.ring(add(center,axle,.28),axle,r*1.02,.7*r,36,INK);
       mesh.ring(center,axle,r,.73*r,36,steel);
       mesh.ring(add(center,axle,-.05),axle,.9*r,.82*r,36,GOLD,1);
       for (let i=0;i<16;i++) {
         const axis=blendAxis(bend.N,up,i*TAU/16);
         mesh.bar(add(center,axis,.93*r),add(center,axis,1.14*r),.19*r,steel);
         if (i%2===0) mesh.bar(center,add(center,axis,.79*r),.12*r,steel);
+        if (i%4===0) mesh.tube(add(add(center,axis,.84*r),axle,-.29),axle,.054*r,.42,8,IVORY,1);
       }
     }
   }
@@ -710,11 +749,29 @@ function drawBendMarkers(signs,view,solid,transparent) {
   }
 }
 
-function buildBridgeApproach({deck,lights},pad,gate) {
+function buildBridgeApproach({deck,lights,glass},track,pad,gate) {
   const start={...gate,p:roadPoint(pad.approach,0,.018,-pad.length/2)};
   const w=pad.width/2;
   const p=(x,h,t=0)=>blend(roadPoint(start,x,h),roadPoint(gate,x,h),t);
   deck.quad(p(-w,0),p(w,0),p(w,-.34),p(-w,-.34),INK,1);
+  if (track.id===2) {
+    // Fold the metal threshold down to the banked road, then feather its shadow.
+    const lip=(d,h)=>[-1,1].map(side=>roadPoint(start,side*(w+.14*d),h,-d));
+    const foot=d=>lip(d,0).map(point=>rampShadow(track,point));
+    const rim=lip(.11,.044), bevel=lip(.34,.016), base=foot(.49);
+    const plate=(a,b,color)=>deck.quad(a[0],a[1],b[1],b[0],color,1);
+    plate(lip(0,0),rim,'#558575');
+    plate(rim,bevel,'#123B33');
+    plate(bevel,base,INK);
+    for (const i of [0,1]) deck.quad(p(i?w:-w,0),rim[i],bevel[i],base[i],INK,1);
+    for (const t of [.08,.32,.68,.92]) {
+      const at=d=>blend(blend(rim[0],rim[1],t),blend(bevel[0],bevel[1],t),d);
+      deck.bar(at(.32),at(.69),.066,'#D2AE61',1);
+    }
+    const contact=foot(.67);
+    fadeRibbon(glass,base,contact,INK,.65,.32);
+    fadeRibbon(glass,contact,foot(1.12),INK,.32,0);
+  }
   for (const t of [.07,.36,.65]) {
     for (const x of [-w+.3,w-.3]) {
       deck.quad(p(0,.033,t+.18),p(x,.033,t),p(x,.033,t+.08),p(0,.033,t+.26),GOLD,1);
@@ -740,7 +797,7 @@ function buildLightBridge(world,track,bridge) {
   const mainEntry=sampleTrackFrame(track,track.entry);
   const at=i=>bridge[i];
   const pad=track.pads.find(p=>p.approach);
-  const start=buildBridgeApproach(world,pad,at(0));
+  const start=buildBridgeApproach(world,track,pad,at(0));
   const width=i=>mix(pad.width/2,RACE.bridgeWidth,smoothstep(1-(1-clamp(i/8,0,1))**2));
   // The arrow pad, expanding apron and bridge share the same cross sections.
   for (let i=-1; i<count; i++) {
@@ -828,16 +885,19 @@ function buildLightBridge(world,track,bridge) {
   panelLetters(deck,f,'SHORTCUT',4.99,.82,IVORY,-.12,1.21);
   if (track.id===2) {
     for (const sign of [-1,1]) {
-      const x=sign*5.08,hub=p(x,4.93,-.21);
-      frame.bar(p(x,5.58,.33),p(x,4.93,.33),.28,metal);
-      frame.bar(p(x,4.93,.33),p(sign*4.15,4.93,.33),.23,metal);
-      deck.tube(p(x,4.93,.08),f.T,.19,.68,12,INK);
-      deck.ring(hub,f.T,.86,.55,24,GOLD,1);
-      deck.tube(hub,f.T,.32,.38,12,steel);
+      const right=sign>0, scale=right?.89:1, angle=right?.79:0;
+      const axle=blendAxis(f.T,f.N,-angle), radial=blendAxis(f.N,f.T,angle);
+      const hub=right?p(4.81,5.1,-.4):p(-5.08,4.93,-.21);
+      const mount=add(hub,axle,right?.79:.54);
+      frame.bar(add(mount,f.B,right?.48:.65),mount,.28,metal);
+      frame.bar(mount,p(sign*4.15,4.93,.33),.23,metal);
+      deck.tube(blend(hub,mount,.5),axle,.19,right?.92:.68,12,INK);
+      deck.ring(hub,axle,.86*scale,.55*scale,24,GOLD,1);
+      deck.tube(hub,axle,.32*scale,.38,12,steel);
       for (let n=0;n<10;n++) {
-        const axis=blendAxis(f.N,f.B,n*TAU/10);
-        deck.bar(add(hub,axis,.81),add(hub,axis,1.05),.26,steel);
-        if (n%2===0) deck.bar(hub,add(hub,axis,.66),.12,INK);
+        const axis=blendAxis(radial,f.B,n*TAU/10);
+        deck.bar(add(hub,axis,.81*scale),add(hub,axis,1.05*scale),.26*scale,steel);
+        if (n%2===0) deck.bar(hub,add(hub,axis,.66*scale),.12*scale,INK);
       }
     }
   }
@@ -956,7 +1016,8 @@ function buildWinnersPodium({podium,spotlights},track) {
 
 function fadeRibbon(mesh,start,end,color,nearAlpha,farAlpha) {
   const n=[0,1,0];
-  for (let i=0;i<start.length;i++) {
+  const panels=start.length===2?1:start.length;
+  for (let i=0;i<panels;i++) {
     const j=(i+1)%start.length;
     mesh.vertex(start[i],n,color,1,nearAlpha);
     mesh.vertex(start[j],n,color,1,nearAlpha);
@@ -1356,14 +1417,65 @@ function drawTargetRing(light,{point},clock) {
   }
 }
 
+function drawSlipstream(glass,race,k,pose) {
+  const lead=slipstreamLeader(race,k);
+  if (!lead) return;
+  const {track,clock}=race;
+  const gap=delta(lead.s,k.s,track.length)/(k.shortcut?track.bridgeRatio:1);
+  const front=kartPose(track,lead), lane=kartFrame(track,k);
+  const span=Math.max(.08,(gap-3.4)/3), flare=Math.min(.83,span*.39);
+  const steps=26, bands=[[0,1,cyan,.23],[1,2,IVORY,.96],[3,4,cyan,.8]];
+  for (const side of [-1,1]) {
+    // Anchor the ends to the yawed wing and front pod. Only the approach tangent follows the road.
+    const wing=roadPoint(front,side*.82,.62,-1.87);
+    const out=roadPoint(front,side*(.82+flare),.47,-1.87-span);
+    const outside=clamp(-side*k.yaw*1.9,0,1);
+    const nose=roadPoint(pose,side*(.88+.21*outside),.35,1.5-.33*outside);
+    const approach=add(add(nose,lane.T,span),lane.B,-.89*flare*outside);
+    const into=add(approach,lane.N,side*flare*(.72+1.68*outside));
+    const flow=clock*1.6+side*.23;
+    let prev, lastAlpha=0;
+    for (let i=0;i<=steps;i++) {
+      const t=i/steps,u=1-t, swell=Math.sin(Math.PI*t);
+      const center=wing.map((v,j)=>u*u*u*v+3*u*t*(u*out[j]+t*into[j])+t*t*t*nose[j]);
+      const axis=blend(front.N,lane.N,t), up=blend(front.B,lane.B,t);
+      const pt=x=>add(add(center,axis,side*x),up,x*.32);
+      const pull=smoothstep(clamp((t-.79)/.21,0,1));
+      const w=Math.sqrt(swell)*(1-.72*pull)*(.84+.13*Math.sin(10*t-clock*6+side));
+      const alpha=k.slip*smoothstep(clamp(Math.min(t,u)*5,0,1));
+      const edge=[pt(-.41*w),pt(-.065*w),pt(.065*w),pt(.19*w),pt(.27*w)];
+      if (i===steps-2) {
+        const strength=k.slip*clamp(span*2,0,1);
+        glass.glow(center,.55,cyan,2.3*strength);
+        glass.glow(center,.21,IVORY,3*strength);
+      }
+      if (prev) {
+        for (const [a,b,tint,opacity] of bands) {
+          fadeRibbon(glass,[prev[a],prev[b]],[edge[a],edge[b]],tint,lastAlpha*opacity,alpha*opacity);
+        }
+        // Short pulses travel from the leader toward the trailing kart.
+        const pulse=wrap(flow-2*t,1);
+        if (pulse<.31 && gap>7) {
+          const shine=.72*Math.sin(Math.PI*pulse/.31);
+          const inner=blend(prev[0],prev[1],.46);
+          glass.quad(inner,blend(edge[0],edge[1],.46),blend(edge[0],edge[1],.69),
+            blend(prev[0],prev[1],.69),IVORY,1,alpha*shine);
+        }
+      }
+      prev=edge;
+      lastAlpha=alpha;
+    }
+  }
+}
+
 function drawPhaseShield(glass,light,{point},clock,view) {
   const surface=(angle,latitude)=>{
     const r=2.58*Math.cos(latitude), a=angle+clock*.57;
     return point(r*Math.cos(a),r*Math.sin(a),.049+2.76*Math.sin(latitude));
   };
   const band=(h,r)=>Array.from({length:48},(_,i)=>point(r*Math.cos(i*TAU/48),r*Math.sin(i*TAU/48),h));
-  light.join(band(.063,2.69),band(.063,2.51),cyan,1,.79);
-  light.join(band(.09,2.608),band(.09,2.553),ice,1,.72);
+  light.join(band(.063,2.69),band(.063,2.51),cyan,1,.51);
+  light.join(band(.09,2.608),band(.09,2.553),ice,1,.47);
   let last=band(.05,2.58);
   for (let j=1;j<=9;j++) {
     const row=Array.from({length:48},(_,i)=>surface(i*TAU/48-clock*.57,j*Math.PI/18));
@@ -1380,8 +1492,8 @@ function drawPhaseShield(glass,light,{point},clock,view) {
         path.push(surface(a+.29*Math.sin(phi),clamp(.19+row*.416+.262*Math.cos(phi),0,Math.PI/2)));
       }
       const depth=dot(add(path[0],center,-1),view.Z);
-      const opacity=.28-.11*smoothstep(clamp(.5+depth*.41,0,1));
-      for (let i=0;i<6;i++) light.bar(path[i],path[(i+1)%6],.018,cyan,1,opacity);
+      const opacity=.18-.07*smoothstep(clamp(.5+depth*.41,0,1));
+      for (let i=0;i<6;i++) light.bar(path[i],path[(i+1)%6],.012,cyan,1,opacity);
     }
   }
   light.glow(point(0,0,2.77),.92,cyan,.55);

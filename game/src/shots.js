@@ -64,6 +64,13 @@ function stageFinish(race) {
     lap:RACE.laps,s:race.track.length*RACE.laps,finished:true,
     time:[110.732,112.469,114.084,116.387][i]*factor,best:(34.927+i)*factor,bursts:9-i
   }));
+  // The preview stages the finishing order. Player counters come from three-lap runs.
+  const samples=[
+    {best:33.175,bursts:7,slips:8,maxCombo:5},
+    {bursts:54,slips:1,maxCombo:5},
+    {bursts:46,slips:1,maxCombo:4}
+  ];
+  Object.assign(race.karts[0],samples[race.track.id]);
   updateStandings(race);
 }
 
@@ -82,9 +89,10 @@ function stagePass(race,elapsed=0) {
   setRunningFormation(race,2,track.markers[2]+3+phase*1.8,53.628*track.length/816+elapsed,[
     [0,3.34,(hub?278:282)/3.6],hub?[-.77-phase*.32,-1.16,53.1]:[-.92-phase*.56,-.84,53.1],
     hub?[-1.37,-4.6,44]:[-30,-5.6,33.1],
-    [behind,-2.36,hub?20:25]
+    [behind,.74,hub?20:25]
   ]);
   Object.assign(race.karts[0],{item:hub?'pulse':'core',drifting:true,sign:-1,
+    slip:.92,slips:2,combo:3,comboTimer:3.81,maxCombo:3,
     tier:2,charge:TURBO[3].time*.85,yaw:-.54+.045*phase,roll:.16,h:.82,bursts:4});
   race.karts[3].shield=5.6;
   const lock={owner:2,target:0,age:.43,s:race.karts[0].s-16.8,d:3.5,shortcut:false,speed:93,beep:true};

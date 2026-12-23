@@ -10,11 +10,13 @@ const circuits = [
     [2, 0, -69], [0, 0, -32]
   ],
   [
-    [0,0,0],[0,0,105],[-22,3,183],[-89,6,195],[-143,7,143],
-    [-39,6,74],[-44,3,11],[-218,2,-31],[-210,1,-103],[-37,2,-160],
-    [-32,7,-231],[-160,14,-370],[-265,23,-306],[-263,32,-202],
-    [-233,36,-146],[-175,38,-122],[-102,38,-191],[-86,35,-290],
-    [-60,30,-390],[24,20,-379],[50,11,-275],[0,3,-166],[0,0,-74],[0,0,-32]
+    [0,0,0],[0,0,78],[-18,3,148],[-68,6,161],[-194,7,123],
+    [-279,6,95],[-280,5,33],[-195,3,38],[-99,2,74],[-44,1,9],
+    [-256,2,-126],[-327,4,-185],[-292,6,-236],[-198,9,-214],
+    [-85,13,-176],[-32,16,-223],[-87,17,-320],[-210,19,-418],
+    [-197,22,-483],[-119,26,-455],[65,33,-257],[77,36,-140],
+    [15,39,-98],[-112,40,-126],[-255,39,-169],[-278,36,-101],
+    [-186,30,-67],[-103,17,-56],[-45,6,-83],[0,0,-66],[0,0,-32]
   ],
   [
     [0,0,0],[0,0,85],[-50,3,138],[-139,5,47],[-221,5,52],
@@ -41,14 +43,14 @@ export function buildHeliosTrack(id=0) {
   const join = sampleTrackFrame(track, track.exit);
   const a = roadPoint(fork, 5.25, .055);
   const b = roadPoint(join, 5.25, .055);
-  const c1 = add(a, fork.T, [23,47,32][id]);
-  const c2 = add(b, join.T, -[25,40,34][id]);
+  const c1 = add(a, fork.T, [23,54,32][id]);
+  const c2 = add(b, join.T, -[25,49,34][id]);
   track.bridge = tabulateCurve(1, t => {
     const q = 1 - t;
     const p = a.map((v, i) => v*q*q*q + 3*c1[i]*q*q*t + 3*c2[i]*q*t*t + b[i]*t*t*t);
     const arch = Math.sin(Math.PI*t) ** 2;
     p[1] += [3.4,5,3][id] * arch;
-    p[2] -= [12,23,21][id] * arch;
+    p[2] -= [12,7,21][id] * arch;
     return p;
   }, 480);
   track.bridgeRatio = (track.exit - track.entry) / track.bridge.length;
@@ -66,7 +68,7 @@ export function buildHeliosTrack(id=0) {
   const mid=sampleTrackFrame(track,track.entry-5.2);
   track.pads.push({s:track.entry-5.2,d:dot(add(approach.p,mid.p,-1),mid.N),width:4.2,length:8,approach});
   const rows = [
-    [3.4, [-5.8,2.35,7.65]], [vista+17, [-7.2,2.6,6.35]], [markers[5]+19], [markers[8]],
+    [3.4, [-5.8,2.35,7.65]], [vista+17, id===1?[-5.9,-1,6.35]:[-7.2,2.6,6.35]], [markers[5]+19], [markers[8]],
     [markers[11]+2], [track.entry+13, [-7.3,-3.8]], [markers[16]], [markers[19]+12]
   ];
   for (const [row, [s, lanes = [-5.7,0,5.7]]] of rows.entries()) {

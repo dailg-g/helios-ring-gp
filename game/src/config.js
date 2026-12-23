@@ -2,6 +2,7 @@ export const RACE = Object.freeze({
   laps: 3, step: 1 / 60, countdown: 3, halfWidth: 10.5, bridgeWidth: 4.6,
   kartHalfWidth: 1.15, kartHalfLength: 2.05, railMargin: .35, pairMargin: .3,
   hoverFloor: .42, shadowHeight: .015, topSpeed: 21.8, spinDuration: .72,
+  comboLimit: 5, comboDuration: 4.5, slipGain: .16, slipDuration: 1,
   invulnerability: 1.8, bank: 28 * Math.PI / 180
 });
 
@@ -16,13 +17,14 @@ export const TEAMS = [
 
 export const COURSES = [
   { name:'SOLAR', tile:TEAL, rail:GOLD, stripe:RED, mapColor:TEAL, targets:[113,132,164] },
-  { name:'BASALT', tile:'#B55339', rail:PINE, stripe:GOLD, mapColor:RED, targets:[235,275,345] },
+  { name:'BASALT', tile:'#B55339', rail:PINE, stripe:GOLD, mapColor:RED, targets:[300,350,450] },
   { name:'ATELIER', tile:'#CF942A', rail:INK, stripe:TEAL, mapColor:'#C68F1F', targets:[255,300,375] }
 ];
 export const WEATHER = [
   { name:'SUNLIT', paper:PAPER, light:[-.64,.86,-.35], tint:[1,.99,.96], fog:168, sun:[.72,.7] },
   { name:'HAZE', paper:'#E4DFD3', light:[.38,.9,.4], tint:[.88,.96,1], fog:84, sun:[.31,.72] },
-  { name:'DUSK', paper:'#F2D3B1', light:[.85,.39,-.3], tint:[1,.87,.74], fog:141, sun:[.22,.53] }
+  { name:'DUSK', paper:'#F2D3B1', light:[.85,.39,-.3], tint:[1,.87,.74], fog:141, sun:[.22,.53] },
+  { name:'ECLIPSE', paper:'#8EA4A2', light:[.84,.59,-.47], tint:[.82,.785,.75], deckShade:.13, fog:118, sun:[.681,.856] }
 ];
 export const SURFACES = {
   TILE:{grip:1,speed:1,charge:1}, GRIP:{grip:1.22,speed:.97,charge:1.38},
@@ -30,8 +32,11 @@ export const SURFACES = {
 };
 export const MEDALS=['GOLD','SILVER','BRONZE'];
 export const SETUPS=COURSES.length*WEATHER.length*TEAMS.length;
-export const WINDOWS=[[9,69,309,148],[326,69,309,148],[643,69,309,148],[960,69,311,148]];
-export const HERO=[0,225,1280,495];
+export const TAGLINE='Drift, slipstream & combo across '+COURSES.length+' circuits';
+export const FEATURES=[COURSES.length+' TRACKS',WEATHER.length+' WEATHERS',
+  Object.keys(SURFACES).length+' SURFACES',MEDALS.length+' MEDALS',SETUPS+' SETUPS'].join(' · ');
+export const WINDOWS=[[9,69,309,136],[326,69,309,136],[643,69,309,136],[960,69,311,136]];
+export const HERO=[0,212,1280,508];
 
 export const ITEMS = {
   core: { name: 'OVERDRIVE CORE', color:GOLD },

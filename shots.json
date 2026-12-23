@@ -1,6 +1,6 @@
 [
   { "name": "1-cover-showcase.jpg", "query": "?shot=hub&seed=1&track=0&weather=0" },
-  { "name": "2-basalt-drift.jpg", "query": "?shot=drift&seed=2&track=1&weather=1" },
+  { "name": "2-basalt-drift.jpg", "query": "?shot=drift&seed=2&track=1&weather=3" },
   { "name": "3-atelier-final.jpg", "query": "?shot=final&seed=3&track=2&weather=2" },
   { "name": "4-finish-podium.jpg", "query": "?shot=finish&seed=1&track=0&weather=0" }
 ]

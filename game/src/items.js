@@ -1,10 +1,18 @@
 import { RACE, clamp, delta, wrap } from './config.js';
 import { add, dot, kartFrame, roadPoint } from './track.js';
 
+export function chainCombo(k) {
+  k.combo=Math.min(RACE.comboLimit,k.combo+1);
+  k.maxCombo=Math.max(k.maxCombo,k.combo);
+  k.comboTimer=RACE.comboDuration;
+}
+
 export function updateItems(race, triggerSpinOnce) {
   const { track, karts, clock, charges, pulses } = race;
   for (const kart of karts) {
     kart.warning = 0;
+    // A spin cancels thrust but cannot earn a second link on the same pad.
+    if (kart.onPad && !crossesBoostPad(track,kart,kart.onPad)) kart.onPad=null;
     if (kart.finished || kart.shortcut || kart.spin > 0) continue;
     if (!kart.item) {
       for (let i = 0; i < track.boxes.length; i++) {
@@ -14,15 +22,18 @@ export function updateItems(race, triggerSpinOnce) {
         charges[i] = clock + 3.3;
         kart.item = rollComebackItem(kart.place, race.rng);
         kart.acquired = clock;
+        chainCombo(kart);
         if (!kart.id) race.sounds.push('pickup');
         break;
       }
     }
-    for (const pad of track.pads) {
-      if (!kart.pad && crossesBoostPad(track,kart,pad)) {
-        kart.pad = 1.12;
-        if (!kart.id) race.sounds.push('turbo1');
-      }
+    if (kart.onPad) continue;
+    const pad=track.pads.find(p=>crossesBoostPad(track,kart,p));
+    if (pad) {
+      kart.onPad=pad;
+      kart.pad = 1.12;
+      chainCombo(kart);
+      if (!kart.id) race.sounds.push('turbo1');
     }
   }
   for (let i = pulses.length-1; i >= 0; i--) {
@@ -86,6 +97,7 @@ export function useKartItem(race, kart) {
   if (kart.item === 'core') kart.overdrive = 2.05;
   if (kart.item === 'shield') kart.shield = 7;
   if (kart.item === 'pulse') spawnIonPulse(race, kart);
+  chainCombo(kart);
   if (!kart.id) race.sounds.push(kart.item);
   kart.item = null;
 }

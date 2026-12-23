@@ -1,11 +1,41 @@
 import { GRID, MEDALS, PODIUM, RACE, SURFACES, TAU, TURBO, clamp, delta, smoothstep, wrap } from './config.js';
 import { add, blendAxis, cross, dot, kartFrame, onGripStrip, roadPoint } from './track.js';
-import { crossesBoostPad, updateItems, useKartItem } from './items.js';
+import { chainCombo, crossesBoostPad, updateItems, useKartItem } from './items.js';
 import { updateAiDrivers } from './ai.js';
 
 const dt = RACE.step;
 const width = RACE.kartHalfWidth, length = RACE.kartHalfLength;
 const pairWidth = 2*width + RACE.pairMargin, pairLength = 2*length + RACE.pairMargin;
+
+export function slipstreamLeader({track,karts},k) {
+  if (k.finished || k.spin) return null;
+  // Wrapping a fractional lap can move an exact boundary by a few ulps.
+  const eps=1e-9;
+  let leader=null, nearest=20+eps;
+  for (const other of karts) {
+    if (other===k || other.finished || other.shortcut!==k.shortcut || Math.abs(other.d-k.d)>2.8+eps) continue;
+    const gap=delta(other.s,k.s,track.length)/(k.shortcut?track.bridgeRatio:1);
+    if (gap>=3.5-eps && gap<=nearest) {
+      nearest=gap;
+      leader=other;
+    }
+  }
+  return leader;
+}
+
+function updateChains(race,k) {
+  k.comboTimer=Math.max(0,k.comboTimer-dt);
+  if (k.comboTimer<1e-8) k.comboTimer=k.combo=0;
+  if (!slipstreamLeader(race,k)) {
+    k.slip=0;
+  } else if (k.slip<1) {
+    k.slip=Math.min(1,k.slip+dt/RACE.slipDuration);
+    if (k.slip===1) {
+      k.slips++;
+      chainCombo(k);
+    }
+  }
+}
 
 export function stepRacePhysics(race, controls) {
   if (race.frozen || race.paused || race.hub) return;
@@ -21,6 +51,8 @@ export function stepRacePhysics(race, controls) {
   race.time += dt;
   const commands = updateAiDrivers(race);
   commands[0] = controls;
+  // All four drivers sample the same pack before any position changes.
+  for (const k of race.karts) if (!k.finished) updateChains(race,k);
   for (const kart of race.karts) {
     if (kart.finished) continue;
     const input = commands[kart.id];
@@ -169,7 +201,7 @@ export function triggerSpinOnce(k) {
   k.spin = RACE.spinDuration;
   k.hitInvuln = RACE.invulnerability;
   k.speed *= .38;
-  k.turbo = k.overdrive = k.pad = k.side = k.charge = k.tier = 0;
+  k.turbo = k.overdrive = k.pad = k.side = k.charge = k.tier = k.slip = 0;
   k.drifting = false;
   return true;
 }
@@ -179,6 +211,7 @@ export function createKart(id) {
     id, pilot:id, ...GRID[id], previousS: -1, h: .625, speed: 0, side: 0, bend: 0, yaw: !id ? .185 : 0, roll: 0,
     lap: 1, place: 4, time: 0, best: Infinity, split: 0, finished: false,
     shortcut: false, drifting: false, sign: 0, charge: 0, tier: 0, bursts: 0,
+    slip:0, slips:0, combo:0, comboTimer:0, maxCombo:0, onPad:null,
     turbo: 0, power: 0, pad: 0, overdrive: 0, tow: 0, spark: 0, braking: false,
     item: null, acquired: 0, shield: 0, warning: 0, spin: 0, spinCount: 0, yawSpin: 0, hitInvuln: 0
   };
@@ -243,7 +276,8 @@ export function getTelemetry(race, cameraHeight) {
     maxWallOverflow, minCameraHeight: cameraHeight, spinCount: player.spinCount,
     raceTime: player.time || race.time, finished: player.finished, hub:!!race.hub,
     track:track.name, weather:race.weather.name, pilot:player.pilot, surface:kartSurface(track,player),
-    gapSeconds:raceGapSeconds(race), medal:medalForTime(track,player.time), driftTier:player.tier
+    gapSeconds:raceGapSeconds(race), medal:medalForTime(track,player.time), driftTier:player.tier,
+    slip:player.slip, slips:player.slips, combo:player.combo, comboTimer:player.comboTimer, maxCombo:player.maxCombo
   });
 }
 
@@ -284,17 +318,18 @@ function advanceKart(race, k, input) {
   const surface=SURFACES[kartSurface(track,k)];
   updateDrift(race, k, input.drift, steer, surface.charge);
   const grip = (k.drifting ? 1.28 : 1)*surface.grip;
-  const slip = k.drifting ? -.42*k.sign : -clamp(curve*48, -1, 1)*1.15;
-  const control = (steer*8.8*grip + slip) * Math.min(1, k.speed/12);
+  const slide = k.drifting ? -.42*k.sign : -clamp(curve*48, -1, 1)*1.15;
+  const control = (steer*8.8*grip + slide) * Math.min(1, k.speed/12);
   k.side += (control - k.side) * (k.drifting ? .076 : .132);
   k.d += k.side*dt;
   k.yaw += ((k.drifting ? .39*k.sign : .038*k.side) - k.yaw)*.15;
   k.roll += ((k.drifting ? -.145*k.sign : -.009*k.side) - k.roll)*.13;
   const thrust = (k.turbo ? TURBO[k.power].gain : 0) + (k.pad ? 9 : 0);
   const core = k.overdrive ? 21 + 54*Math.max(0, (k.overdrive-1.56)/.49) : 0;
-  const cruise = RACE.topSpeed * (input.pace ?? 1) * (k.shortcut ? 1.37 : 1) * surface.speed;
+  const draft=1+RACE.slipGain*k.slip;
+  const cruise = RACE.topSpeed * (input.pace ?? 1) * (k.shortcut ? 1.37 : 1) * surface.speed * draft;
   const target = k.spin ? 5 : input.brake ? 0 : (input.gas || core || thrust) ? cruise + thrust + core : 0;
-  const rate = input.brake ? 25 : core ? 310 : thrust ? 46 : k.speed > cruise+2 ? 32 : input.gas ? 10 : 6;
+  const rate = input.brake ? 25 : core ? 310 : thrust ? 46 : k.speed > cruise+2 ? 32 : input.gas ? 10*draft : 6;
   k.speed += clamp(target-k.speed, -rate*dt, rate*dt);
   k.previousS = wrap(k.s, track.length);
   const line = clamp(1 - curve*k.d, .86, 1.2);
@@ -313,6 +348,7 @@ function updateDrift(race, k, held, steer, chargeRate) {
     k.power = k.tier;
     k.turbo = TURBO[k.tier].duration;
     k.bursts++;
+    chainCombo(k);
     if (!k.id) race.sounds.push('turbo'+k.tier);
   }
   k.drifting = false;
