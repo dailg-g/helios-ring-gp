@@ -1,6 +1,7 @@
-import { GRID, PODIUM, RACE, TAU, TEAMS, TURBO, clamp, mix, smoothstep, wrap } from './config.js';
+import { GRID, PODIUM, RACE, TAU, TEAMS, TURBO, HERO, WINDOWS, INK, PINE, PAPER, RED,
+  IVORY, TEAL, JADE, GOLD, clamp, delta, mix, smoothstep, wrap } from './config.js';
 import { createRng } from './random.js';
-import { add, blend, blendAxis, cross, dot, kartFrame, roadPoint, sampleShortcutFrame, sampleTrackFrame, unit } from './track.js';
+import { add, blend, blendAxis, cross, dot, kartFrame, onGripStrip, roadPoint, sampleShortcutFrame, sampleTrackFrame, unit } from './track.js';
 import { buildKartMesh, Mesh } from './kartGeometry.js';
 import { kartPose } from './physics.js';
 
@@ -9,17 +10,23 @@ export function createGlRenderer(canvas, track) {
     alpha: false, antialias: true, preserveDrawingBuffer: true
   });
   if (!gl) throw new Error('WebGL2 is unavailable. Enable hardware acceleration and reload.');
-  const sky = linkProgram(gl, skyVertex, skyFragment, ['uClock','uView','uFocus']);
+  const sky = linkProgram(gl, skyVertex, skyFragment, ['uClock','uView','uAspect','uPaper','uSun','uStyle']);
+  const overlay=linkProgram(gl,skyVertex,printFragment,['uPrint']);
+  const print=gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D,print);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
   const skyTriangle = gl.createVertexArray();
   gl.bindVertexArray(skyTriangle);
   gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());
   gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),gl.STATIC_DRAW);
   gl.enableVertexAttribArray(0);
   gl.vertexAttribPointer(0,2,gl.FLOAT,false,8,0);
-  gl.clearColor(.031,.071,.141,1);
+  gl.clearColor(.23,.15,.106,1);
   const solid = linkProgram(gl, meshVertex, meshFragment,
-    ['uOrigin','uBasis','uEye','uView','uFocus','uFlash']);
-  const world = buildRaceWorld(track);
+    ['uOrigin','uBasis','uEye','uView','uFocus','uFlash','uAspect','uOrtho',
+      'uLight','uTint','uPaper','uFog','uInk']);
   const assets = new Map();
   function upload(mesh, dynamic) {
     const buffer = gl.createBuffer();
@@ -33,33 +40,60 @@ export function createGlRenderer(canvas, track) {
     if (!dynamic) gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(mesh.vertices), gl.STATIC_DRAW);
     return { vao, buffer, count: dynamic ? 0 : mesh.vertices.length / 11 };
   }
-  for (const part of [world.deck,world.bays,world.glass,world.lights,world.station,
-    world.podium,world.spotlights,...world.cars]) {
-    assets.set(part,upload(part,false));
-    part.vertices = null;
+  function setCircuit(track) {
+    for (const {vao,buffer} of assets.values()) {
+      gl.deleteVertexArray(vao);
+      gl.deleteBuffer(buffer);
+    }
+    assets.clear();
+    const world=buildRaceWorld(track);
+    for (const part of [world.deck,world.bays,world.glass,world.lights,world.station,world.map,
+      world.gate,world.podium,world.spotlights,...world.cars]) {
+      assets.set(part,upload(part,false));
+      part.vertices=null;
+    }
+    renderer.world=world;
+    renderer.track=track;
   }
   const stream = upload(null,true);
   let blendMode = '';
-  function begin(view, race) {
-    gl.viewport(0,0,canvas.width,canvas.height);
+  function begin(view,race,rect) {
+    const [left,top,w,h]=rect;
+    const scale=canvas.width/1280;
+    const x=Math.round(left*scale), y=Math.round((720-top-h)*scale);
+    const width=Math.round((left+w)*scale)-x, height=Math.round((720-top)*scale)-y;
+    gl.enable(gl.SCISSOR_TEST);
+    gl.viewport(x,y,width,height);
+    gl.scissor(x,y,width,height);
     gl.disable(gl.BLEND);
     gl.disable(gl.DEPTH_TEST);
     gl.depthMask(true);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.useProgram(sky.program);
+    const weather=race.weather;
+    const paper=[1,3,5].map(i=>parseInt(weather.paper.slice(i,i+2),16)/255);
+    gl.uniform3fv(sky.uPaper,paper);
+    gl.uniform2fv(sky.uSun,weather.sun);
+    gl.uniform1f(sky.uAspect,w/h);
+    gl.uniform1f(sky.uStyle,view.ortho?-1:race.track.id);
     gl.uniform1f(sky.uClock, race.clock);
     gl.uniformMatrix3fv(sky.uView,false,[...view.X,...view.Y,...view.Z]);
-    gl.uniform1f(sky.uFocus,view.focus);
     gl.bindVertexArray(skyTriangle);
     gl.drawArrays(gl.TRIANGLES,0,3);
     gl.enable(gl.DEPTH_TEST);
     gl.useProgram(solid.program);
+    gl.uniform3fv(solid.uPaper,paper);
+    gl.uniform3fv(solid.uLight,weather.light);
+    gl.uniform3fv(solid.uTint,weather.tint);
+    gl.uniform1f(solid.uFog,view.ortho?0:weather.fog);
+    gl.uniform1f(solid.uAspect,w/h);
+    gl.uniform1f(solid.uOrtho,view.ortho||0);
     gl.uniform3fv(solid.uEye, view.eye);
     gl.uniformMatrix3fv(solid.uView, false, [...view.X,...view.Y,...view.Z]);
-    gl.uniform1f(solid.uFocus, view.focus);
+    gl.uniform1f(solid.uFocus, view.focus||1);
     blendMode = 'opaque';
   }
-  function draw(mesh, pose=identity, mode='opaque', flash=0) {
+  function draw(mesh, pose=identity, mode='opaque', flash=0, outline=false) {
     const asset = assets.get(mesh) || stream;
     if (asset === stream) {
       if (!mesh.vertices.length) return;
@@ -73,7 +107,7 @@ export function createGlRenderer(canvas, track) {
       if (mode === 'opaque') gl.disable(gl.BLEND);
       else {
         gl.enable(gl.BLEND);
-        gl.blendFunc(gl.SRC_ALPHA, mode === 'light' ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA);
+        gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
       }
     }
     gl.uniform1f(solid.uFlash, flash);
@@ -81,34 +115,101 @@ export function createGlRenderer(canvas, track) {
     gl.uniformMatrix3fv(solid.uBasis,false,[...pose.N,...pose.B,...pose.T]);
     gl.bindVertexArray(asset.vao);
     gl.drawArrays(gl.TRIANGLES,0,asset.count);
+    if (outline) {
+      gl.enable(gl.CULL_FACE);
+      gl.frontFace(gl.CW);
+      gl.cullFace(gl.FRONT);
+      gl.uniform1f(solid.uInk,.045);
+      gl.drawArrays(gl.TRIANGLES,0,asset.count);
+      gl.uniform1f(solid.uInk,0);
+      gl.disable(gl.CULL_FACE);
+    }
   }
-  return { world, begin, draw };
+  function finish() {
+    gl.disable(gl.SCISSOR_TEST);
+    gl.viewport(0,0,canvas.width,canvas.height);
+    gl.disable(gl.DEPTH_TEST);
+    gl.depthMask(false);
+  }
+  function printHud(sheet) {
+    gl.useProgram(overlay.program);
+    gl.bindVertexArray(skyTriangle);
+    gl.bindTexture(gl.TEXTURE_2D,print);
+    gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,sheet);
+    gl.uniform1i(overlay.uPrint,0);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
+    gl.drawArrays(gl.TRIANGLES,0,3);
+    gl.disable(gl.BLEND);
+  }
+  const renderer={setCircuit,begin,draw,finish,printHud};
+  setCircuit(track);
+  return renderer;
 }
 
 export function renderFrame3D(renderer, race) {
+  if (renderer.track!==race.track) renderer.setCircuit(race.track);
+  if (race.hub) {
+    drawRaceView(renderer,race.gridView,WINDOWS[0],true);
+    drawMapView(renderer,race,WINDOWS[1]);
+    drawStandingsView(renderer,race,WINDOWS[2]);
+    drawRaceView(renderer,race.finishView,WINDOWS[3],true);
+  }
+  const view=drawRaceView(renderer,race,race.hub?HERO:[0,0,1280,720],false);
+  renderer.finish();
+  return view;
+}
+
+function drawMapView({world,begin,draw},race,rect) {
+  const plan=race.track.plan;
+  const yaw=(plan.h>plan.w?1.47:-.12)+.08*Math.sin(race.clock*.42);
+  const X=[Math.cos(yaw),0,-Math.sin(yaw)];
+  const Z=blendAxis([Math.sin(yaw),0,Math.cos(yaw)],up,-.79);
+  const Y=cross(Z,X);
+  const ortho=Math.max(plan.w,plan.h)*.49;
+  const eye=add(add(add([plan.x,14,plan.z],Z,-340),Y,ortho*.065),X,-ortho*.77);
+  begin({eye,X,Y,Z,ortho},race,rect);
+  draw(world.map);
+}
+
+function drawStandingsView({world,begin,draw},race,rect) {
+  begin({eye:[0,0,0],X:identity.N,Y:up,Z:identity.T,ortho:10},race,rect);
+  const a=1.17+.13*Math.sin(race.clock);
+  const B=[0,.91,.415], fore=[0,-.415,.91];
+  const T=blendAxis(fore,identity.N,a), N=cross(B,T);
+  for (const k of race.order) {
+    const p=[-13.25,(74-41-(k.place-1)*21)/7.4,26];
+    draw(world.cars[k.pilot],{p,N,B,T},'opaque',0,true);
+  }
+}
+
+function drawRaceView(renderer,race,rect,mini) {
   const { world, begin, draw } = renderer;
-  const view = raceCamera(race);
+  const view = raceCamera(race,mini);
   const solid = new Mesh(), transparent = new Mesh(), light = new Mesh();
-  begin(view,race);
+  begin(view,race,rect);
   draw(world.station,stationPose(view,race.clock));
   draw(world.deck);
+  draw(world.gate,identity,'opaque',0,true);
   drawBendMarkers(world.signs,view,solid,transparent);
   const ceremony=race.phase==='finished';
-  draw(ceremony ? world.podium : world.bays);
+  draw(ceremony ? world.podium : world.bays,identity,'opaque',0,ceremony);
   const cars = race.podium ?? race.karts;
   for (const k of cars) {
     if (k.finished) continue;
     const pose = kartPose(race.track,k);
     const depth = dot(add(pose.p,view.eye,-1),view.Z);
     if (k.id && !ceremony && (depth < 3.3 || depth > 180)) continue;
-    if (k.id && !ceremony && depth < view.lag-2.8 && Math.abs(dot(add(pose.p,view.eye,-1),view.X)) < 2.45) continue;
+    if (k.id && !ceremony && !race.shot && !race.hub && depth < view.lag-2.8 && Math.abs(dot(add(pose.p,view.eye,-1),view.X)) < 2.45) continue;
     const flash = k.hitInvuln && Math.sin(race.clock*28)>0 ? .44 : 0;
-    draw(world.cars[k.id],pose,'opaque',flash);
+    draw(world.cars[k.pilot],pose,'opaque',flash,true);
     const floor=surfaceUnderKart(race.track,k);
     drawThrustersAndShadows(transparent,light,race,k,pose,floor);
-    if (k.shield > 0) drawPhaseShield(transparent,light,floor,race.clock);
+    if (k.shield > 0) drawPhaseShield(transparent,light,floor,race.clock,view);
   }
-  drawTrackItems(solid,transparent,light,race,view);
+  const crystals=new Mesh();
+  if (!mini) drawTrackItems(crystals,transparent,light,race,view);
+  draw(crystals,identity,'opaque',0,true);
   drawGateSignals(solid,light,race);
   if (ceremony) drawConfetti(solid,light,race,view);
   draw(solid);
@@ -121,43 +222,48 @@ export function renderFrame3D(renderer, race) {
 }
 
 const identity = { p:[0,0,0], N:[1,0,0], B:[0,1,0], T:[0,0,1] };
-const cyan = '#22f0ff', amber = '#ff8a2b', mint = '#39ffae', ice = '#c6ffff';
-const titanium = '#1e2b3d', steel = '#506780', navy = '#0b1829', white = '#f1f8ff';
+const cyan='#79E0C0', amber=GOLD, mint='#64E595', ice=IVORY;
+const titanium=PINE, steel='#A87848', navy=INK, white=IVORY;
 const up = [0,1,0];
 
-function podiumCamera(track) {
-  const height=5.74, yaw=.307;
-  const eye=roadPoint(sampleTrackFrame(track,-24),-2.35,height);
+function podiumCamera(track,mini) {
+  const height=6.38, yaw=mini?.052:.299;
+  const eye=roadPoint(sampleTrackFrame(track,mini?-22.8:-24.4),-2.35,height);
   const X=[Math.cos(yaw),0,-Math.sin(yaw)];
-  const Z=blendAxis([Math.sin(yaw),0,Math.cos(yaw)],up,-.171);
+  const Z=blendAxis([Math.sin(yaw),0,Math.cos(yaw)],up,mini?-.134:-.18);
   const Y=cross(Z,X);
-  return { eye,X,Y,Z,lag:13.75,height,focus:1/Math.tan(25.5*Math.PI/180) };
+  return { eye,X,Y,Z,lag:13.75,height,focus:mini?2.18:2.11 };
 }
 
-export function raceCamera(race) {
-  if (race.phase==='finished') return podiumCamera(race.track);
-  const grid = race.phase === 'grid' ? 1 : race.phase === 'countdown' ?
+export function raceCamera(race,mini=false) {
+  if (race.phase==='finished') return podiumCamera(race.track,mini);
+  const grid = race.hub ? 0 : race.phase === 'grid' ? 1 : race.phase === 'countdown' ?
     smoothstep(clamp(race.countdown / 1.2, 0, 1)) : 0;
-  const drift = race.shot === 'drift', final = race.shot === 'final';
+  const drift = race.hub || race.shot === 'drift', final = race.shot === 'final';
   const k = race.karts[0];
   const boost = clamp(Math.max(k.turbo,k.overdrive,k.pad)*1.9,0,1);
   const base = kartFrame(race.track,k);
   const insideTurn = clamp(base.curvature*k.d,0,.56);
-  const lag = final ? 12 : drift ? 9.75 : mix(7.7 + .58*boost + 6*insideTurn,10.62,grid);
-  const height = Math.max(2.2, final ? 8.15 : drift ? 3.82 : mix(3.52,5.47,grid));
+  const lag = final ? 19.5 : race.hub ? 10.43 : drift ? 10.83 : mix(9.7+.7*boost+6*insideTurn,11,grid);
+  const gateDistance=Math.abs(delta(k.s,race.track.entry,race.track.length));
+  // Shortcut progress is measured in main-course metres. The chase arm uses physical metres.
+  const arch=k.shortcut?gateDistance/race.track.bridgeRatio:
+    Math.min(gateDistance,Math.abs(delta(k.s,0,race.track.length)));
+  const chase=mix(3.61,5.84,smoothstep(clamp((arch-Math.max(10,lag))/14,0,1)));
+  const height=final?11.75:race.hub?7.5:drift?6.45:mix(chase,6.55,grid);
   const f = kartFrame(race.track,k,-lag);
-  const d = k.d*.52 + (drift ? .65 : final ? -5.64 : 5.16*grid);
-  const eye = roadPoint(f,d,height);
-  const target = roadPoint(base,k.d,1.24);
+  const d = final ? -4.3 : k.d*.52+4.66*grid;
+  const eye = drift?roadPoint(base,k.d-(race.hub?3.52:1.24),height,-lag):roadPoint(f,d,height);
+  const target = roadPoint(base,k.d-(race.hub?3.68:drift?2.2:0),1.24);
   const axis = unit(add(target,eye,-1));
   const right = unit(cross(base.B,axis));
-  const yaw = drift ? -.199 : final ? .024 : mix(-.019*k.side,.021,grid);
-  const fov = drift ? 51 : final ? 54 : mix(49 + 6*boost,48.5,grid);
+  const yaw = race.hub?.013:drift?.043:final?-.016:mix(-.012*k.side,-.033,grid);
+  const fov = race.hub?43:drift?46:final?45:mix(42+4*boost,mini?44:46,grid);
   const focus = 1/Math.tan(fov*Math.PI/360);
   const straight = blendAxis(axis,right,yaw);
   const X = blendAxis(right,axis,-yaw);
-  const pitch = final ? .052 : drift ? .082 : grid===1 ? .136 :
-    mix(fitChasePitch(kartPose(race.track,k),eye,straight,cross(axis,right),focus),.136,grid);
+  const pitch = final ? -.041 : race.hub?.092:drift?.068:grid===1 ? .125 :
+    mix(fitChasePitch(kartPose(race.track,k),eye,straight,cross(axis,right),focus),.125,grid);
   const Z = blendAxis(straight,cross(axis,right),pitch);
   const Y = unit(cross(Z,X));
   return { eye,X,Y,Z,lag,height,focus };
@@ -198,9 +304,16 @@ const skyVertex = `#version 300 es
 layout(location=0) in vec2 corner;
 out vec2 vPlane;
 void main(){
-  vPlane = corner * vec2(0.8888889, 0.5);
+  vPlane = .5+.5*corner;
   gl_Position = vec4(corner, 1.0, 1.0);
 }`;
+
+const printFragment = `#version 300 es
+precision highp float;
+in vec2 vPlane;
+uniform sampler2D uPrint;
+out vec4 pixel;
+void main(){pixel=texture(uPrint,vec2(vPlane.x,1.-vPlane.y));}`;
 
 const skyFragment = `#version 300 es
 precision highp float;
@@ -208,83 +321,41 @@ in vec2 vPlane;
 out vec4 pixel;
 uniform float uClock;
 uniform mat3 uView;
-uniform float uFocus;
+uniform vec3 uPaper;
+uniform vec2 uSun;
+uniform float uAspect,uStyle;
 
 float hash(vec2 p){
   vec3 h = fract(p.xyx * vec3(.1031,.1030,.0973));
   h += dot(h,h.yzx+33.33);
   return fract((h.x+h.y)*h.z);
 }
-float clouds(vec2 p){
-  vec2 i = floor(p), f = fract(p);
-  f = f*f*(3.0-2.0*f);
-  return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),
-    mix(hash(i+vec2(0,1)),hash(i+1.0),f.x),f.y);
-}
-float stars(vec2 p, float scale){
-  vec2 cell = p*scale;
-  float a = hash(floor(cell));
-  float r = length(fract(cell)-.5);
-  return smoothstep(.952,1.0,a)*(1.0-smoothstep(.0,.028+.063*a,r));
-}
 void main(){
-  vec3 viewDir = normalize(uView * vec3(vPlane*2.,uFocus));
-  vec2 p = vec2(atan(viewDir.x,viewDir.z),asin(clamp(viewDir.y,-1.,1.)));
-  vec3 sky = vec3(.031,.071,.141);
-  float dust = clouds(p*vec2(4.,9.))*.7+clouds(p*vec2(13.,17.))*.3;
-  sky += vec3(.077,.11,.235)*dust*exp(-abs(p.y-.2*p.x-.1)*5.);
-  sky += vec3(.04,.16,.25)*exp(-abs(p.y+.063)*7.);
-  sky += vec3(.62,.85,1.)*(stars(p,48.)+stars(p,93.)*.63);
-  float phase = uClock*.052;
-  vec3 pole = normalize(vec3(.012-.139*sin(phase),-.036-.136*cos(phase),1.));
-  vec3 east = normalize(cross(vec3(0.,1.,0.),pole));
-  vec3 north = cross(pole,east);
-  vec3 sunDir = normalize(pole - .313*east + .23*north);
-  vec2 tangent = vec2(dot(viewDir,east),dot(viewDir,north));
-  float facing = dot(viewDir,pole);
-  vec2 q = tangent/(.377*max(.09,facing));
-  if(facing<0.) q=vec2(9.);
-  float r = length(q);
-  float ray = length(viewDir-sunDir);
-  float flare = abs(dot(viewDir-sunDir,north));
-  vec3 gold = vec3(1.,.53,.19);
-  sky += gold*(.037/(ray+.012)+.4*exp(-4.*ray));
-  sky += gold*.83*exp(-70.*flare-5.*ray);
-  sky += vec3(1.,.92,.57)*(1.-smoothstep(.032,.041,ray));
-  vec3 air = mix(vec3(.12,.58,1.),vec3(1.,.78,.48),smoothstep(.26,.93,-q.x));
-  sky += air*(.65*exp(-abs(r-1.)*23.)+.18*exp(-abs(r-1.)*6.));
-  vec2 belt = mat2(.965,-.262,.262,.965)*q;
-  if(r < 1.){
-    float z = sqrt(max(0.,1.-r*r));
-    vec3 normal = vec3(q,z);
-    float light = clamp(dot(normal, normalize(vec3(-.88,.47,.16))),0.,1.);
-    float latitude = belt.y+.21*z;
-    vec2 samplePos = vec2(belt.x+uClock*.005,latitude);
-    float swirl = clouds(samplePos*vec2(4.,9.))+.41*clouds(samplePos*vec2(10.,27.));
-    float line = latitude + .04*swirl + .014*sin(19.*latitude+6.*belt.x);
-    float bands = .45+.26*sin(24.*line)+.14*sin(64.*line)+.11*cos(141.*line)+.04*cos(351.*line);
-    bands += .26*clouds(vec2(14.*samplePos.x,135.*line));
-    vec3 body = mix(vec3(.024,.125,.34),vec3(.11,.74,.92),bands);
-    body = mix(body,vec3(.65,.963,1.),.83*smoothstep(.84,1.21,bands));
-    body *= .19 + .96*pow(light,.65);
-    body += vec3(.024,.066,.15)*(1.-light);
-    body += vec3(.15,.76,1.)*pow(1.-z,3.1);
-    body += vec3(.97,.91,.69)*pow(1.-z,7.)*(.35+light);
-    sky = body;
+  vec2 q = vPlane;
+  vec3 sky=uPaper;
+  if(uStyle>=0.){
+    float yaw=uView[2].x;
+    vec2 v=(q-uSun)*vec2(uAspect,1.)+vec2(.14*yaw,.12*uView[2].y);
+    float r=length(v);
+    vec3 gold=vec3(.898,.682,.196), rust=vec3(.784,.294,.192);
+    sky*=1.-.041*q.y;
+    if(abs(r-.179)<.002 || abs(r-.194)<.001)sky=mix(sky,rust,.66);
+    if(r<.156) sky=mix(gold,rust,.23+step(v.y,0.)*.42);
+    if(r<.156 && v.y<0. && fract(v.y*31.)<.2)sky=uPaper;
+    vec2 belt=mat2(.968,-.25,.25,.968)*v;
+    float ring=length(belt*vec2(1.,5.4));
+    if((belt.y<0.||r>.156) && abs(ring-.298)<.017)sky=rust;
+    float u=q.x*uAspect+.28*yaw+.003*uClock;
+    float mountains=abs(fract(u*2.9)-.5)+.54*abs(fract(u*6.1)-.5);
+    vec3 coast=uStyle==1.?vec3(.43,.45,.42):vec3(.13,.4,.36);
+    if(q.y<.54+.24*mountains)sky=mix(uPaper,coast,.19);
+    if(q.y<.33+.21*abs(sin(u*7.7)))sky=mix(uPaper,coast,.37);
+    if(q.y<.28)sky=mix(uPaper,coast,.54);
+  } else {
+    vec2 tick=abs(fract(gl_FragCoord.xy/18.)-.5);
+    sky*=1.-step(.47,max(tick.x,tick.y))*.05;
   }
-  float orbit = length(vec2(belt.x,belt.y*4.8));
-  if(orbit>1.115 && orbit<2.56 && (belt.y<0. || r>1.)){
-    float shell = smoothstep(1.115,1.3,orbit) * (1.-smoothstep(2.03,2.55,orbit));
-    float division = smoothstep(.002,.028,abs(orbit-1.64));
-    float band = .38+.15*sin(orbit*35.)+.1*sin(orbit*90.)+.05*sin(orbit*232.);
-    float rim = exp(-180.*abs(orbit-1.72))+.7*exp(-155.*abs(orbit-2.37));
-    vec3 ring = mix(vec3(.57,.84,1.),vec3(1.,.83,.6),smoothstep(.21,1.2,-belt.x));
-    sky = mix(sky,ring,shell*division*band);
-    sky += ring*rim;
-  }
-  sky += gold*.32*exp(-abs(r-1.)*27.-ray*6.);
-  sky += vec3(.7,.4,.21)*exp(-220.*flare-2.*ray);
-  pixel = vec4(sky,1.);
+  pixel=vec4(sky+.022*(hash(gl_FragCoord.xy)-.5),1.);
 }`;
 
 const meshVertex = `#version 300 es
@@ -298,12 +369,15 @@ uniform mat3 uView;
 uniform vec3 uOrigin;
 uniform vec3 uEye;
 uniform float uFocus;
+uniform float uAspect,uOrtho,uInk;
 out vec3 vNormal;
 out vec3 vDelta;
 out vec4 vTint;
 flat out float vMat;
 void main(){
   vDelta = uBasis*position + uOrigin - uEye;
+  float ink=uInk*mix(.93,.48,smoothstep(10.,38.,length(vDelta)));
+  vDelta+=uBasis*normal*ink;
   vec3 v = vDelta*uView;
   vNormal = uBasis*normal;
   if(material==2.) v.xy += normal.xy*normal.z;
@@ -311,7 +385,10 @@ void main(){
   if(material>=2.) vNormal = normal;
   vMat=material;
   vTint=tint;
-  gl_Position=vec4(v.xy*uFocus*vec2(.5625,1.),v.z*1.00048-.24006,v.z);
+  v.z+=ink*1.18;
+  v.x/=uAspect;
+  gl_Position=uOrtho>0.?vec4(v.xy/uOrtho,v.z/420.-1.,1.):
+    vec4(v.xy*uFocus,v.z*1.00048-.24006,v.z);
 }`;
 
 const meshFragment = `#version 300 es
@@ -321,13 +398,18 @@ in vec3 vDelta;
 in vec4 vTint;
 flat in float vMat;
 uniform float uFlash;
+uniform float uFog,uInk;
+uniform vec3 uLight,uTint,uPaper;
 out vec4 pixel;
 void main(){
   vec3 color = vTint.rgb;
   float alpha = vTint.a;
-  if(vMat==2. || vMat==3.){
+  if(uInk>0.){
+    color=vec3(59.,38.,27.)/255.;
+    alpha=1.;
+  } else if(vMat==2. || vMat==3.){
     float r = dot(vNormal.xy,vNormal.xy);
-    alpha *= vMat==2. ? pow(max(0.,1.-sqrt(r)),2.35) : 1.-smoothstep(.08,1.,r);
+    alpha *= vMat==2. ? .32*pow(max(0.,1.-sqrt(r)),3.) : 1.-smoothstep(.08,1.,r);
   } else if(vMat==4.){
     float fall = vNormal.y;
     float radius = abs(vNormal.x) / (.71+.29*fall);
@@ -343,30 +425,25 @@ void main(){
     vec3 eye = normalize(-vDelta);
     vec3 n = normalize(vNormal);
     if(dot(n,eye)<0.) n=-n;
-    vec3 sun = normalize(vec3(-.64,.75,-.46));
-    float diffuse = max(dot(sun,n),0.);
-    float rim = pow(1.-max(0.,dot(n,eye)),3.);
-    vec3 refl = reflect(-eye,n);
-    float shine = pow(max(dot(refl,sun),0.),26.);
-    vec3 fill = vec3(.49,.58,.73)+n.y*.14;
-    color *= fill+vec3(.64,.56,.41)*diffuse;
-    color += vec3(.074,.156,.226)*rim + vec3(.72,.6,.47)*shine;
-    color += vec3(.042,.049,.077)*smoothstep(.11,.31,refl.y);
-    if(vMat<0.){
-      color += vec3(.17,.36,.53)*max(0.,refl.y)+.36*rim;
-      color += vec3(.47,.9,1.)*(1.-smoothstep(.0,.085,abs(refl.y-.36)));
-    }
+    float nl=dot(normalize(uLight),n);
+    float tone=nl>.48?1.0:nl>-.18?.78:.56;
+    color=color*tone*uTint+vec3(.052,.026,.007)*(1.-tone);
+    if(dot(n,eye)<.24 && nl>.0)color+=vec3(.15,.094,.025);
+    if(vMat<0. && n.y>.53)color=mix(color,vec3(1.,.86,.55),.8);
   }
-  float haze = smoothstep(26.,185.,length(vDelta));
-  color=mix(color,vec3(.12,.242,.396),haze*.72);
+  float haze=uFog>0.?smoothstep(17.,uFog,length(vDelta)):0.;
+  color=mix(color,uPaper,haze*.93);
   pixel=vec4(mix(color,vec3(.84,1.,1.),uFlash),alpha);
 }`;
 
 export function buildRaceWorld(track) {
-  const world = { deck:new Mesh(), glass:new Mesh(), lights:new Mesh(), station:new Mesh(), signs:[],
+  const world = { deck:new Mesh(), gate:new Mesh(), map:new Mesh(), glass:new Mesh(), lights:new Mesh(), station:new Mesh(), signs:[],
     podium:new Mesh(), spotlights:new Mesh(), bays:new Mesh(), cars: TEAMS.map((_,i) => buildKartMesh(i)) };
-  buildCircuit(world,track);
-  buildLightBridge(world,track);
+  const bridge=Array.from({length:134},(_,i)=>sampleShortcutFrame(track,mix(track.entry,track.exit,i/133)));
+  buildCircuit(world,track,bridge);
+  buildDiorama(world.map,track);
+  buildLandscape(world.deck,track);
+  buildLightBridge(world,track,bridge);
   buildStartAndFinish(world,track);
   buildSolarTunnel(world,track);
   buildOrbitalStation(world.station);
@@ -379,51 +456,193 @@ function strip(mesh, a, b, x, w, h, color, mat=0, alpha=1) {
     roadPoint(b,x+w/2,h),roadPoint(b,x-w/2,h),color,mat,alpha);
 }
 
-function buildCircuit(world,track) {
+function buildDiorama(mesh,t) {
+  for (const bridge of [false,true]) {
+    const count=bridge?88:336;
+    const frame=i=>bridge?sampleShortcutFrame(t,mix(t.entry,t.exit,i/count)):sampleTrackFrame(t,t.length*i/count);
+    const w=bridge?6:9;
+    for (let i=0;i<count;i++) {
+      const a=frame(i),b=frame(i+1);
+      strip(mesh,a,b,0,w*2,0,bridge?'#20BA76':t.tile,1);
+      if (i%5<3) strip(mesh,a,b,0,2,.43,bridge?IVORY:GOLD,1);
+      for (const dir of [-1,1]) {
+        const x=dir*w;
+        strip(mesh,a,b,x,2,.19,INK,1);
+        mesh.quad(roadPoint(a,x),roadPoint(b,x),roadPoint(b,x,-6),roadPoint(a,x,-6),INK,1);
+      }
+      if (i%22===0) mesh.bar(a.p,[a.p[0],-8,a.p[2]],4,steel);
+    }
+  }
+  const origin=sampleTrackFrame(t,0);
+  mesh.tube(roadPoint(origin,0,8),up,9,4,16,RED,1);
+  mesh.tube(roadPoint(origin,0,11),up,4,3,16,IVORY,1);
+}
+
+function buildLandscape(mesh,track) {
+  const rng=createRng(121+track.id);
+  const {x,z,w,h}=track.plan;
+  if (track.id===1) {
+    const bank=sampleTrackFrame(track,track.markers[2]+3);
+    for (const [d,s,top,r] of [[23,28,12,3.5],[32,28,9,3.8],[33,37,16,4.8],
+      [24,40,13,3.7],[16,43,11,3.6],[22,52,19,5.2],[39,47,24,5],[14,60,16,4.5]]) {
+      const p=roadPoint(bank,d,0,s);
+      const rock=[p[0],top,p[2]];
+      mesh.tube(add(rock,up,-28),up,r,56,6,top>14?'#785247':'#905438');
+      mesh.tube(rock,up,r,.68,6,'#E8BB81');
+      mesh.tube(add(rock,up,-1.3),up,r+.03,.32,6,INK);
+    }
+  }
+  if (track.id===2) {
+    const bend=sampleTrackFrame(track,track.entry-7);
+    const axle=unit(cross(bend.N,up));
+    for(const [d,y,r] of [[-18.5,21,3.55],[-26.5,21,2.9]]) {
+      const center=roadPoint(bend,d,0,21);
+      center[1]=y;
+      const post=add(center,axle,1.2);
+      mesh.bar(post,add(post,up,-38),1.27,steel);
+      mesh.tube(center,axle,.29*r,3,12,INK);
+      mesh.tube(add(center,axle,-1.51),axle,.18*r,.2,12,GOLD);
+      mesh.ring(center,axle,r,.73*r,36,steel);
+      mesh.ring(add(center,axle,-.05),axle,.9*r,.82*r,36,GOLD,1);
+      for (let i=0;i<16;i++) {
+        const axis=blendAxis(bend.N,up,i*TAU/16);
+        mesh.bar(add(center,axis,.93*r),add(center,axis,1.14*r),.19*r,steel);
+        if (i%2===0) mesh.bar(center,add(center,axis,.79*r),.12*r,steel);
+      }
+    }
+  }
+  for (let i=0;i<48;i++) {
+    const a=TAU*i/48;
+    const p=[x+Math.cos(a)*(w*.71+30),-15,z+Math.sin(a)*(h*.71+30)];
+    if (track.id===1) {
+      for (let j=0;j<3;j++) {
+        const size=10+rng()*10, height=15+rng()*58;
+        const foot=add(p,[Math.cos(a),0,Math.sin(a)],j*15);
+        mesh.tube(foot,up,size,height,6,j===0?'#874934':'#B66D47');
+        mesh.tube(add(foot,up,height/2),up,size,1.7,6,'#E2AC72');
+      }
+    } else if (track.id===2 && i%3===1) {
+      const n=[Math.cos(a),0,Math.sin(a)], u=cross(up,n);
+      const center=add(p,up,16+rng()*18);
+      mesh.ring(center,n,18,14,36,GOLD,1);
+      mesh.ring(center,n,14,13,36,INK,1);
+      for (let j=0;j<16;j++) {
+        const ray=blendAxis(u,up,j*TAU/16);
+        mesh.bar(add(center,ray,17),add(center,ray,21),4,steel);
+        if (j%2===0) mesh.bar(center,add(center,ray,15),1.8,INK);
+      }
+      mesh.tube(center,n,4,5,12,RED);
+    } else if (i%2===0) {
+      mesh.tube(p,up,9,24+rng()*27,9,i%4?TEAL:PINE);
+    }
+  }
+}
+
+function buildCrashCushion({deck},frame,dir) {
+  const p=(x,h,z=0)=>roadPoint(frame,RACE.halfWidth+x,h,z*dir);
+  deck.quad(p(0,0),p(2,-.055),p(2,-.78),p(0,-.78),INK,1);
+  deck.bar(p(-.32,-.48),p(1,-.48),.54,INK);
+  deck.bar(p(.56,-.77),p(.56,1.48),.73,titanium);
+  deck.bar(p(.56,1.31),p(.56,1.49),.78,GOLD,1);
+  // The guard flares away from the racing line at either end of the opening.
+  const corner=(z,h,out=0)=>p(.06+.19*z+out,h,z);
+  for (const x of [0,.76]) {
+    const face=(z,h)=>corner(z,h,x);
+    deck.quad(face(0,0),face(2.16,0),face(2.16,1.1),face(0,1.1),RED,1);
+    for (const z of [.05,.76,1.47]) {
+      const stripe=(s,h)=>corner(s,h,x?x+.014:-.014);
+      deck.quad(stripe(z,.06),stripe(z+.32,.06),stripe(z+.64,1.04),stripe(z+.32,1.04),GOLD,1);
+    }
+  }
+  for (const h of [0,1.1]) deck.quad(corner(0,h),corner(2.16,h),corner(2.16,h,.76),corner(0,h,.76),INK,1);
+  for (const z of [0,2.16]) deck.quad(corner(z,0),corner(z,1.1),corner(z,1.1,.76),corner(z,0,.76),RED,1);
+  for (const h of [.22,.86]) deck.bar(corner(2.1,h,.4),p(1.72,h*.7,3.63),.36,steel);
+  deck.bar(p(1.72,0,3.63),p(1.72,.8,3.63),.39,GOLD,1);
+}
+
+// Split each print along the deck's diagonal so it follows both triangles on twisted tiles.
+function printTileBand(deck,a,b,x,w,h,tint) {
+  const edge=RACE.halfWidth, l=x-w/2, r=x+w/2;
+  const seam=d=>blend(roadPoint(a,-edge,h),roadPoint(b,edge,h),.5+d/(2*edge));
+  const u=seam(l),v=seam(r);
+  deck.quad(roadPoint(a,l,h),roadPoint(a,r,h),v,u,tint,1);
+  deck.quad(u,v,roadPoint(b,r,h),roadPoint(b,l,h),tint,1);
+}
+
+function buildCircuit(world,track,bridge) {
   const { deck, glass, lights } = world;
   const segments = Math.ceil(track.length/1.63);
   const step = track.length/segments;
   const at = s => sampleTrackFrame(track,s);
   const edge = track.halfWidth;
+  let wasOpen=false;
   for (let i=0; i<segments; i++) {
     const s = step*i;
     const a = at(s), b = at(s+step);
     const left = (d,h) => roadPoint(a,d,h);
     const right = (d,h) => roadPoint(b,d,h);
-    const opening = (s > track.entry-3 && s < track.entry+27) || (s > track.exit-37 && s < track.exit+3);
-    const roadColor = (i>>2)%2 ? '#213047' : titanium;
-    strip(deck,a,b,0,2*edge,0,roadColor);
+    /* Leave room for the whole rail segment, its posts and the bridge edge at both junctions. */
+    const rail=blend(roadPoint(a,edge+.24,.6),roadPoint(b,edge+.24,.6),.5);
+    const opening=bridge.some(({p})=>Math.hypot(p[0]-rail[0],p[1]-rail[1],p[2]-rail[2])<RACE.bridgeWidth+4.1);
+    if (opening!==wasOpen) buildCrashCushion(world,a,opening?1:-1);
+    wasOpen=opening;
+    const grip=onGripStrip(track,s+step/2);
+    const surface=grip?['#286E62','#AA452D',TEAL][track.id]:
+      track.id===2 && i%6<3?'#DFA63C':track.tile;
+    strip(deck,a,b,0,2*edge,0,surface,1);
     strip(deck,a,b,0,2*edge,-.76,navy);
     if (i%3 === 0) {
       const seam = at(s+.072);
-      strip(deck,a,seam,0,2*edge,.009,'#47586c');
+      strip(deck,a,seam,0,2*edge,.009,track.id===1?'#923F2C':grip?PINE:track.id===2?'#BC8123':'#24695F',1);
     }
-    for (const lane of [-7,-3.5,3.5,7]) strip(deck,a,b,lane,.044,.008,'#52647c');
-    if (i%4 < 2) strip(deck,a,b,0,.138,.016,'#9bcee0',1);
+    const band=track.id===2?printTileBand:strip;
+    if (!grip) for (const lane of [-6,6]) band(deck,a,b,lane,.055,.008,track.id===2?steel:INK,1);
+    if (track.id===2 && !grip) {
+      for (const side of [-1,1]) {
+        band(deck,a,b,side*.9,.36,.006,'#B97D25');
+        band(deck,a,b,side*1.01,.055,.008,'#AA7020');
+        band(deck,a,b,side*7.89,1.21,.006,'#C48A2A');
+        band(deck,a,b,side*8.37,.26,.008,'#AB7125');
+      }
+    }
+    if (i%5 < 2) band(deck,a,b,0,.16,.016,IVORY,1);
     for (const dir of [-1,1]) {
       const e = edge*dir;
-      const lamp = (a.curvature > .006 ? dir < 0 : dir > 0) ? amber : cyan;
+      const lamp=track.rail;
       const open = dir === 1 && opening;
-      strip(deck,a,b,dir*9.65,1.7,.011,navy);
-      strip(deck,a,b,dir*8.83,.085,.019,open ? mint : lamp,1);
-      strip(deck,a,b,dir*9.05,.035,.019,white,1);
-      if (i%2 === 0) {
-        deck.quad(left(dir*9.24,.02),left(dir*9.95,.02),right(dir*9.95,.02),
-          right(dir*9.29,.02),i%4 === 0 ? '#849aad' : steel);
+      if (!open) {
+        strip(deck,a,b,dir*9.65,1.7,.011,track.stripe,1);
+        strip(deck,a,b,dir*8.76,.19,.019,white,1);
+        strip(deck,a,b,dir*8.53,.064,.019,navy,1);
+      }
+      if (grip) {
+        strip(deck,a,b,dir*7.94,.78,.023,i%2?RED:IVORY,1);
+        strip(deck,a,b,dir*7.38,.13,.022,RED,1);
+      }
+      if (!open && i%2 === 0) {
+        deck.quad(left(dir*8.92,.02),left(dir*10.44,.02),right(dir*10.44,.02),
+          right(dir*9.32,.02),white,1);
       }
       deck.quad(left(e,0),right(e,0),right(e,-.83),left(e,-.83),steel);
       deck.quad(left(e,-.14),right(e,-.14),right(e,-.29),left(e,-.29),lamp,1);
-      if (open) continue;
+      if (open) {
+        // A low shoulder carries the buffers and portal foot under the diverging deck.
+        deck.quad(left(e,0),left(e+2,-.055),right(e+2,-.055),right(e,0),PINE,1);
+        deck.quad(left(e+2,-.055),right(e+2,-.055),right(e+2,-.78),left(e+2,-.78),steel);
+        deck.quad(left(e,-.78),left(e+2,-.78),right(e+2,-.78),right(e,-.78),navy);
+        strip(deck,a,b,e+1.84,.18,-.039,GOLD,1);
+        continue;
+      }
       const far = e+dir*.24;
-      glass.quad(left(e,0),right(e,0),right(far,1.06),left(far,1.06),lamp,1,.15);
-      for (const [low,high] of [[.096,.247],[.86,.925],[1,1.085]]) {
+      glass.quad(left(e,0),right(e,0),right(far,1.06),left(far,1.06),INK,1,.24);
+      for (const [low,high] of [[.04,.41],[.78,1.065]]) {
         const x0 = e+dir*low*.24, x1 = e+dir*high*.24;
         deck.quad(left(x0,low),right(x0,low),right(x1,high),left(x1,high),lamp,1);
       }
-      strip(deck,a,b,far,.22,1.089,lamp,1);
-      if (i%3 === 0) {
+      strip(deck,a,b,far,.33,1.075,INK,1);
+      if (i%3 === 0 && Math.abs(s-track.entry)>1.6) {
         const top = roadPoint(a,e+dir*.42,1.28,.47);
-        deck.bar(left(e,-.27),top,.38,steel);
+        deck.bar(left(e,-.27),top,.38,INK);
         deck.bar(left(e-dir*.19,.085),roadPoint(a,e+dir*.199,1.16,.39),.097,lamp,1);
         lights.glow(top,.95,lamp,.63);
       }
@@ -443,20 +662,17 @@ function buildCircuit(world,track) {
     deck.bar(roadPoint(a,-8.7,-2.74),roadPoint(a,8.7,-2.74),.32,navy);
   }
   for (const pad of track.pads) {
-    if (pad.approach) {
-      buildBridgeApproach(world,pad);
-      continue;
-    }
+    if (pad.approach) continue;
     for (let i=0;i<8;i++) {
       const a = at(pad.s-4+i), b = at(pad.s-3+i);
-      strip(deck,a,b,pad.d,pad.width,.037,'#036779',1);
+      strip(deck,a,b,pad.d,pad.width,.037,i%2?PINE:'#215C51',1);
       for (const x of [-1.98,1.98]) strip(deck,a,b,pad.d+x,.162,.044,cyan,1);
     }
     for (let i=-3;i<4;i+=1.83) {
       const f = at(pad.s+i);
       for (const side of [-1.83,1.83]) {
         const p = (x,z) => roadPoint(f,pad.d+x,.074,z);
-        deck.quad(p(0,0),p(side,-1.16),p(side,-.32),p(0,.87),ice,1);
+        deck.quad(p(0,0),p(side,-1.16),p(side,-.32),p(0,.87),GOLD,1);
       }
       lights.glow(roadPoint(f,pad.d,.102),2.92,cyan,.42);
     }
@@ -494,44 +710,69 @@ function drawBendMarkers(signs,view,solid,transparent) {
   }
 }
 
-function buildBridgeApproach({deck,lights},pad) {
-  const pavement=(x,z,h)=>roadPoint(pad.approach,x,h,z);
-  const edge=pad.width/2;
-  const end=pad.length/2;
-  deck.quad(pavement(-edge,-end,.052),pavement(edge,-end,.052),pavement(edge,end,.052),
-    pavement(-edge,end,.052),'#055a72',1);
-  for (const x of [-edge,edge]) deck.bar(pavement(x,-end,.085),pavement(x,end,.085),.107,cyan,1);
-  for (const z of [-2.1,.3,2.7]) {
-    for (const x of [-1.82,1.82]) {
-      deck.quad(pavement(0,z+.31,.088),pavement(x,z-1.31,.088),pavement(x,z-.63,.088),
-        pavement(0,z+.99,.088),ice,1);
+function buildBridgeApproach({deck,lights},pad,gate) {
+  const start={...gate,p:roadPoint(pad.approach,0,.018,-pad.length/2)};
+  const w=pad.width/2;
+  const p=(x,h,t=0)=>blend(roadPoint(start,x,h),roadPoint(gate,x,h),t);
+  deck.quad(p(-w,0),p(w,0),p(w,-.34),p(-w,-.34),INK,1);
+  for (const t of [.07,.36,.65]) {
+    for (const x of [-w+.3,w-.3]) {
+      deck.quad(p(0,.033,t+.18),p(x,.033,t),p(x,.033,t+.08),p(0,.033,t+.26),GOLD,1);
     }
-    lights.glow(pavement(0,z,.14),2.5,cyan,.35);
+    lights.glow(p(0,.1,t+.1),2.5,cyan,.35);
   }
+  return start;
 }
 
-function buildLightBridge(world,track) {
+function rampShadow(track,point) {
+  let s=track.entry;
+  for (let i=0;i<4;i++) {
+    const f=sampleTrackFrame(track,s);
+    s+=dot(add(point,f.p,-1),f.T);
+  }
+  const f=sampleTrackFrame(track,s);
+  return roadPoint(f,Math.min(track.halfWidth-.01,dot(add(point,f.p,-1),f.N)),.031);
+}
+
+function buildLightBridge(world,track,bridge) {
   const { deck,lights,glass } = world;
-  const count = 133;
-  const at = i => sampleShortcutFrame(track,mix(track.entry,track.exit,i/count));
-  for (let i=0; i<count; i++) {
-    const a = at(i), b = at(i+1);
-    strip(deck,a,b,0,9.2,0,i%3 ? '#06475c' : '#0c5862',1);
-    strip(deck,a,b,0,9.2,-.84,navy);
+  const count=bridge.length-1;
+  const mainEntry=sampleTrackFrame(track,track.entry);
+  const at=i=>bridge[i];
+  const pad=track.pads.find(p=>p.approach);
+  const start=buildBridgeApproach(world,pad,at(0));
+  const width=i=>mix(pad.width/2,RACE.bridgeWidth,smoothstep(1-(1-clamp(i/8,0,1))**2));
+  // The arrow pad, expanding apron and bridge share the same cross sections.
+  for (let i=-1; i<count; i++) {
+    const a=i<0?start:at(i), b=at(i+1), wa=width(i),wb=width(i+1);
+    const slab=(h,tint,mat)=>deck.quad(roadPoint(a,-wa,h),roadPoint(a,wa,h),
+      roadPoint(b,wb,h),roadPoint(b,-wb,h),tint,mat);
+    slab(0,i<8 || i%3 ? PINE : '#245F4E',1);
+    slab(-.84,navy,0);
     for (const side of [-1,1]) {
-      const x=side*RACE.bridgeWidth;
-      const fa=(h)=>roadPoint(a,x,h), fb=(h)=>roadPoint(b,x,h);
-      deck.quad(fa(0),fb(0),fb(-.84),fa(-.84),steel);
-      deck.quad(fa(-.17),fb(-.17),fb(-.34),fa(-.34),mint,1);
-      if (i>=10 && i<count-15) {
+      const fa=(h,d=0)=>roadPoint(a,side*(wa+d),h), fb=(h,d=0)=>roadPoint(b,side*(wb+d),h);
+      deck.quad(fa(.018,-.22),fb(.018,-.22),fb(.018,-.06),fa(.018,-.06),mint,1);
+      deck.quad(fa(0),fb(0),fb(-.095,.13),fa(-.095,.13),TEAL,1);
+      deck.quad(fa(-.095,.13),fb(-.095,.13),fb(-.84),fa(-.84),navy,1);
+      deck.quad(fa(-.26,.12),fb(-.26,.12),fb(-.41,.095),fa(-.41,.095),steel,1);
+      if (i<10) {
+        const foot=(point,d)=>rampShadow(track,point(0,d));
+        glass.quad(foot(fa,0),foot(fb,0),foot(fb,.49),foot(fa,.49),INK,1,.47);
+      }
+      const inset=side<0 && track.id===0 ? 4 : 0;
+      if (i>=10+inset && i<count-15-inset) {
         deck.bar(fa(.42),fb(.42),.13,mint,1);
         deck.bar(fa(.09),fb(.09),.16,steel);
         glass.quad(fa(.08),fb(.08),fb(.42),fa(.42),mint,1,.19);
         if (i%3===1) deck.bar(fa(-.58),fa(.5),.21,titanium);
       }
+      if (i<8 && i%2===0) {
+        const slash=(x,t)=>blend(roadPoint(a,side*x*wa,.034),roadPoint(b,side*x*wb,.034),t);
+        deck.quad(slash(0,.69),slash(.82,.025),slash(.82,.30),slash(0,.965),i%4?IVORY:GOLD,1);
+      }
     }
-    for (const d of [-4.47,-3.9,0,3.9,4.47]) strip(deck,a,b,d,d===0?.066:.15,.022,mint,1);
-    if (i%4===0) {
+    if (i>=8) for (const d of [-3.9,0,3.9]) strip(deck,a,b,d,d===0?.066:.15,.022,mint,1);
+    if (i>=8 && i%4===0) {
       for (const d of [-2.9,2.9]) {
         deck.bar(roadPoint(a,d,.041),roadPoint(b,0,.041),.104,mint,1);
       }
@@ -543,7 +784,7 @@ function buildLightBridge(world,track) {
     for (const side of [-1,1]) {
       const x=4.16*side;
       deck.bar(roadPoint(a,x,-.71),roadPoint(b,x,-2.38),.29,steel);
-      deck.bar(roadPoint(a,x,-2.38),roadPoint(b,x,-.71),.18,'#8ea7b9');
+      deck.bar(roadPoint(a,x,-2.38),roadPoint(b,x,-.71),.18,GOLD);
       deck.bar(roadPoint(a,x,-2.38),roadPoint(b,x,-2.38),.42,titanium);
       deck.bar(roadPoint(a,x,-2.59),roadPoint(b,x,-2.59),.067,mint,1);
     }
@@ -552,6 +793,7 @@ function buildLightBridge(world,track) {
   for (const i of [18,30,42,78,114]) {
     const frame=at(i);
     const pier=(x,y,z=0)=>roadPoint(frame,x,y,z);
+    if (track.id===1) deck.tube(pier(0,-7),frame.B,3.1,9,6,'#91442d');
     deck.bar(pier(0,-2.38),pier(0,-12),1.95,titanium);
     deck.bar(pier(0,-10.6),pier(0,-12.7),2.63,steel);
     deck.bar(pier(0,-11.3),pier(0,-11.56),2.69,mint,1);
@@ -562,27 +804,47 @@ function buildLightBridge(world,track) {
       lights.glow(pier(sign*3.9,-2.66),1.65,mint,.42);
     }
   }
-  const f = at(0);
-  const p = (x,y,z=0) => roadPoint(f,x,y,z);
-  for (const sign of [-1,1]) {
-    const x = sign*4.59;
-    const rim = [p(x,.05),p(x,3.64),p(sign*3.66,4.19),p(0,4.19)];
-    for (let j=1;j<rim.length;j++) {
-      glass.bar(rim[j-1],rim[j],.51,mint,1,.17);
-      lights.bar(rim[j-1],rim[j],.13,mint,1,.85);
-      lights.glow(rim[j-1],2,mint,.8);
-    }
-    deck.bar(p(x,.02),p(x,.62),.34,steel);
-    deck.bar(p(x,.52),p(x,.63),.36,mint,1);
+  const span=(d,h,z=0)=>roadPoint(mainEntry,d,h,z);
+  const mast=RACE.halfWidth+.56, beam=5.64, metal=track.id===2?INK:PINE;
+  const frame=world.gate;
+  frame.bar(span(-mast,beam,.21),span(mast,beam,.21),.48,metal);
+  lights.bar(span(-mast,beam,-.06),span(mast,beam,-.06),.095,mint,1);
+  for (const side of [-1,1]) {
+    const post=(h,z=0)=>span(side*mast,h,z);
+    frame.bar(post(-.82,.21),post(beam+.24,.21),.5,metal);
+    frame.bar(post(4.24,.21),span(side*(mast-1.55),beam,.21),.23,steel);
+    frame.bar(post(-.82,.21),post(1.56,.21),.68,steel);
+    deck.bar(post(-.52,.21),span(side*(RACE.halfWidth-.26),-.52,.21),.54,metal);
+    lights.bar(post(1.56,-.06),post(beam,-.06),.115,mint,1);
+    for (const h of [.31,1.3]) deck.bar(post(h,.21),post(h+.14,.21),.7,GOLD,1);
+    lights.glow(post(beam,-.09),1.28,mint,.63);
   }
-  deck.quad(p(-4.25,4.19),p(4.25,4.19),p(4.25,5.78),p(-4.25,5.78),'#032c30');
-  for (const h of [4.19,5.78]) deck.bar(p(-4.25,h),p(4.25,h),.066,mint,1);
+  const f={...mainEntry,p:span(5.25,.09,-.12)};
+  const p=(x,y,z=0)=>roadPoint(f,x,y,z);
+  world.gate.quad(p(-4.25,4.19),p(4.25,4.19),p(4.25,5.78),p(-4.25,5.78),PINE,1);
+  frame.bar(p(-4.32,4.19,.1),p(4.32,4.19,.1),.26,metal);
+  for (const h of [4.19,5.78]) deck.bar(p(-4.25,h,-.06),p(4.25,h,-.06),.066,mint,1);
   for (const x of [-4.25,4.25]) deck.bar(p(x,4.19),p(x,5.78),.076,mint,1);
-  panelLetters(deck,f,'SHORTCUT',4.99,.81,mint,-.12,1.21);
+  panelLetters(deck,f,'SHORTCUT',4.99,.82,IVORY,-.12,1.21);
+  if (track.id===2) {
+    for (const sign of [-1,1]) {
+      const x=sign*5.08,hub=p(x,4.93,-.21);
+      frame.bar(p(x,5.58,.33),p(x,4.93,.33),.28,metal);
+      frame.bar(p(x,4.93,.33),p(sign*4.15,4.93,.33),.23,metal);
+      deck.tube(p(x,4.93,.08),f.T,.19,.68,12,INK);
+      deck.ring(hub,f.T,.86,.55,24,GOLD,1);
+      deck.tube(hub,f.T,.32,.38,12,steel);
+      for (let n=0;n<10;n++) {
+        const axis=blendAxis(f.N,f.B,n*TAU/10);
+        deck.bar(add(hub,axis,.81),add(hub,axis,1.05),.26,steel);
+        if (n%2===0) deck.bar(hub,add(hub,axis,.66),.12,INK);
+      }
+    }
+  }
 }
 
 function buildStartAndFinish(world,track) {
-  const { deck,glass,lights } = world;
+  const { gate:deck,glass,lights } = world;
   const f = sampleTrackFrame(track,0);
   const p = (x,y,z=0) => roadPoint(f,x,y,z);
   for (let row=0;row<3;row++) {
@@ -647,8 +909,8 @@ function buildWinnersPodium({podium,spotlights},track) {
     };
     const bands=inscription ? [
       [-.06,0,navy],[.15,0,steel],[.21,.064,trim],[.27,.085,titanium],
-      [deck-.24,.085,'#162b43'],[deck-.19,.007,steel],[deck-.099,.007,trim],
-      [deck,0,'#30516c']
+      [deck-.24,.085,PINE],[deck-.19,.007,steel],[deck-.099,.007,trim],
+      [deck,0,PINE]
     ] : [[-.05,0,navy],[.08,0,steel],[deck,.06,trim]];
     let last;
     for (const [h,inset,color] of bands) {
@@ -656,13 +918,13 @@ function buildWinnersPodium({podium,spotlights},track) {
       if (last) podium.join(last,loop,color,color===trim?1:0);
       last=loop;
     }
-    podium.cap(last,inscription?'#344b62':'#1e3348',0);
+    podium.cap(last,inscription?PAPER:JADE,0);
     podium.join(outline(deck+.006,.105),outline(deck+.006,.156),trim,1);
     if (!inscription) continue;
     const middle=deck/2+.024, front=-depth+.052;
     const h=Math.min(.77,(deck-.48)*.79);
     const face=(x,y)=>p(x,y,front);
-    podium.quad(face(-1.39,.277),face(1.39,.277),face(1.39,deck-.23),face(-1.39,deck-.23),'#061528');
+    podium.quad(face(-1.39,.277),face(1.39,.277),face(1.39,deck-.23),face(-1.39,deck-.23),INK,1);
     buildPodiumLettering(podium,spotlights,f,inscription,middle,h,trim,front-.078);
     for (const sign of [-1,1]) {
       const x=sign*1.46;
@@ -788,7 +1050,7 @@ function drawGateSignals(solid,light,race) {
 
 export function startingLights(race) {
   const red=race.phase==='grid'?3:race.phase==='countdown' && race.countdown>0?6-Math.ceil(race.countdown):0;
-  return Array.from({length:5},(_,i)=>red===0?cyan:i<red?'#ff4039':titanium);
+  return Array.from({length:5},(_,i)=>red===0?cyan:i<red?'#FF4026':INK);
 }
 
 function buildSolarTunnel({deck,glass,lights},track) {
@@ -856,7 +1118,7 @@ function drawTrackItems(solid,glass,light,race,view) {
     const f=sampleTrackFrame(track,box.s);
     const diff=add(f.p,view.eye,-1);
     if (dot(diff,view.Z)<0 || Math.hypot(...diff)>95) continue;
-    const color=[cyan,'#ffbf37','#d87aff'][box.color];
+    const color=[cyan,GOLD,'#B366AA'][box.color];
     const height=1.49+.103*Math.sin(clock*2.1+i);
     const p=roadPoint(f,box.d,height);
     const a=clock*1.9+i*.64;
@@ -901,8 +1163,8 @@ function drawPickupCrystal(solid,glass,light,f,p,kind,color,a) {
     for (let side=0;side<2;side++) {
       const rim=side?rings.at(-1):rings[0];
       const x=rim[i], y=rim[j], tip=tips[side];
-      glass.tri(x,y,tip,color,1,.34);
-      solid.bar(x,tip,.043,color,1);
+      solid.tri(x,y,tip,color);
+      solid.bar(x,tip,.044,IVORY,1);
       solid.tri(blend(x,p,.41),blend(y,p,.41),blend(tip,p,.28),i%2?white:color,1);
       if (!side || rings.length>1) solid.bar(x,y,.025,white,1);
     }
@@ -958,7 +1220,7 @@ function surfaceUnderKart(track,k) {
 
 function drawContactShadow(mesh,project,x,z,rx,rz,segments) {
   const sample=(u,v)=>[project(x+rx*u,z+rz*v,RACE.shadowHeight),[u,v,0]];
-  const ink=sample=>mesh.vertex(sample[0],sample[1],'#000412',3,.58);
+  const ink=sample=>mesh.vertex(sample[0],sample[1],INK,3,.69);
   let left=sample(-1,-1),right=sample(1,-1);
   for (let i=1;i<=segments;i++) {
     const v=2*i/segments-1, a=sample(-1,v), b=sample(1,v);
@@ -977,7 +1239,7 @@ function drawHoverField(light,top,foot,lamp) {
 }
 
 function drawThrustersAndShadows(glass,light,race,k,pose,floor) {
-  const {clock}=race, {point}=floor, paint=TEAMS[k.id];
+  const {clock}=race, {point}=floor, paint=TEAMS[k.pilot];
   const yaw=k.yaw+k.yawSpin, sin=Math.sin(yaw),cos=Math.cos(yaw);
   const project=(x,z,h)=>point(x*cos+z*sin,z*cos-x*sin,h);
   drawContactShadow(glass,project,0,-.07,1.57,2.76,9);
@@ -1005,12 +1267,22 @@ function drawExhaust(light,pose,k,side,clock,lamp) {
   const idle=k.deck || k.speed<1;
   light.glow(port,idle?.61:power?1.11:.64,lamp,idle?.52:.83);
   if (idle) return;
-  const size=(power?2.43:k.drifting?.76:.36+.013*Math.min(k.speed,55))*(.98+.049*Math.sin(clock*29+side));
-  for (const [r,ratio,tint,alpha] of [[.192,1,cyan,.47],[.102,.68,'#f6ffff',.83]]) {
+  const size=power?(k.overdrive?4.39:4.04)+.2*Math.sin(clock*29+side):
+    (k.drifting?.76:.36+.013*Math.min(k.speed,55))*(.98+.049*Math.sin(clock*29+side));
+  const layers=power?[[.258,1,k.overdrive?TEAL:'#E86A33',.94],[.205,.86,GOLD,.99],[.137,.69,IVORY,1]]:
+    [[.216,1,GOLD,.91],[.132,.68,IVORY,.95]];
+  const ripple=power && k.pilot===0;
+  const profile=ripple?[[.1,1.12,1],[.23,.89,.95],[.37,.94,.91],[.52,.62,.85],
+    [.64,.54,.78],[.76,.31,.74],[.86,.25,.62],[.94,.093,.45],[1,.008,.17]]:
+    power?[[.12,1.09,.99],[.44,.75,.92],[.83,.23,.78],[1,.008,.41]]:
+    [[.17,1.1,.84],[.58,.89,.47],[.86,.61,.18],[1,.39,0]];
+  for (const [r,ratio,tint,alpha] of layers) {
     let ring=light.circle(port,pose.T,r,12);
     let last=alpha;
-    for (const [t,width,density] of [[.17,1.1,.84],[.58,.89,.47],[.86,.61,.18],[1,.39,0]]) {
-      const center=add(port,pose.T,-t*size*ratio);
+    for (const [t,width,density] of profile) {
+      const u=t*ratio, phase=u*14-clock*22+side;
+      let center=add(port,pose.T,-u*size);
+      if (ripple) center=add(add(center,pose.N,.091*u*Math.sin(phase)),pose.B,.063*u*Math.cos(phase));
       const next=light.circle(center,pose.T,r*width,12);
       fadeRibbon(light,ring,next,tint,last,alpha*density);
       ring=next;
@@ -1018,19 +1290,25 @@ function drawExhaust(light,pose,k,side,clock,lamp) {
     }
   }
   if (power) {
-    for (let i=1;i<=5;i++) light.glow(add(port,pose.T,-size*i/6),.74,cyan,.48-i*.066);
+    for (let i=0;i<5;i++) {
+      const t=wrap(clock*2.7+i*.37+side*.12,1);
+      const spark=(u,w)=>roadPoint(pose,side*(.56+u*(.1+i*.15))+w,
+        .36+Math.sin(i*2.1+side)*u*.29,-2.02-u*size);
+      const a=.09+t*.65, b=a+.22+i*.045;
+      light.quad(spark(a,-.024),spark(a,.024),spark(b,.003),spark(b,-.003),[cyan,IVORY,'#E86A33'][i%3],1,.93);
+    }
   }
 }
 
 function drawDriftStream(light,{point,f},k,side,x,z,clock) {
-  const color=k.spark || k.tier===2?'#ff771c':TURBO[k.tier||1].color;
+  const color=k.spark || k.tier===2?GOLD:TURBO[k.tier||1].color;
   const random=createRng(901+k.id*3+side);
   const outward=k.drifting?-k.sign:side;
   const slide=t=>outward*(.44*t+1.58*t*t);
   for (let i=0;i<16;i++) {
     const a=i/16,b=(i+1)/16;
     const trace=(t,w)=>point(x+w+slide(t),z-t*5.48,.067);
-    for (const [w,tint,alpha] of [[.143,color,.36],[.039,cyan,.81]]) {
+    for (const [w,tint,alpha] of [[.166,INK,.75],[.071,cyan,.98]]) {
       light.quad(trace(a,-w),trace(b,-w),trace(b,w),trace(a,w),tint,1,alpha*(1-a));
     }
   }
@@ -1039,18 +1317,18 @@ function drawDriftStream(light,{point,f},k,side,x,z,clock) {
       .21+edge+t*(j*.24+.33)-t*t*.4);
     for (let i=0;i<10;i++) {
       const a=i*.081,b=(i+1)*.081;
-      const w=(1-a)*.016;
-      light.quad(flare(a,w),flare(b,w),flare(b,-w),flare(a,-w),color,1,.89-a);
+      const w=(1-a)*.045;
+      light.quad(flare(a,w),flare(b,w),flare(b,-w),flare(a,-w),j%2?cyan:color,1,.99-a*.42);
     }
   }
   for (let n=0;n<44;n++) {
     const t=(random()+clock*(1.55+random()*.84))%1;
     const reach=2.54+random()*2.11, spread=(random()-.5)*2.2;
     const lift=.25+random()*.63, span=.038+random()*.152;
-    const tint=n%7===0?cyan:n%4===0?'#ffd16a':color;
+    const tint=n%5===0?cyan:n%4===0?IVORY:color;
     const path=u=>point(x+slide(u)+spread*u,z-reach*u,
       .15+.14*(1-u)+lift*4*u*(1-u));
-    const head=path(t), width=.008+.012*random();
+    const head=path(t), width=.015+.027*random();
     for (let j=0;j<3;j++) {
       const a=path(Math.max(0,t-span*j/3)), b=path(Math.max(0,t-span*(j+1)/3));
       const axis=blendAxis(f.N,f.B,n*.69);
@@ -1070,7 +1348,7 @@ function drawTargetRing(light,{point},clock) {
   for (let i=0;i<72;i++) {
     if (i%12===11) continue;
     const a=i*TAU/72,b=(i+1)*TAU/72;
-    light.quad(p(a,r),p(b,r),p(b,r-.084),p(a,r-.084),'#ff233f',1,.97);
+    light.quad(p(a,r),p(b,r),p(b,r-.145),p(a,r-.145),'#FF4D27',1,.99);
     if (i%12===5) {
       light.tri(p(a-.093,r+.31),p(a+.093,r+.31),p(a,r+.047),'#ff3a45',1,.98);
       light.glow(p(a,r,.18),.59,'#ff143c',.67);
@@ -1078,20 +1356,21 @@ function drawTargetRing(light,{point},clock) {
   }
 }
 
-function drawPhaseShield(glass,light,{point},clock) {
+function drawPhaseShield(glass,light,{point},clock,view) {
   const surface=(angle,latitude)=>{
     const r=2.58*Math.cos(latitude), a=angle+clock*.57;
     return point(r*Math.cos(a),r*Math.sin(a),.049+2.76*Math.sin(latitude));
   };
   const band=(h,r)=>Array.from({length:48},(_,i)=>point(r*Math.cos(i*TAU/48),r*Math.sin(i*TAU/48),h));
-  light.join(band(.063,2.69),band(.063,2.51),cyan,1,.95);
-  light.join(band(.09,2.608),band(.09,2.553),ice,1,.95);
+  light.join(band(.063,2.69),band(.063,2.51),cyan,1,.79);
+  light.join(band(.09,2.608),band(.09,2.553),ice,1,.72);
   let last=band(.05,2.58);
   for (let j=1;j<=9;j++) {
     const row=Array.from({length:48},(_,i)=>surface(i*TAU/48-clock*.57,j*Math.PI/18));
-    glass.join(last,row,'#25dffe',1,.083);
+    glass.join(last,row,JADE,1,.11);
     last=row;
   }
+  const center=point(0,0,0);
   for (let row=0;row<4;row++) {
     for (let col=0;col<12;col++) {
       const a=TAU*(col+.5*(row%2))/12;
@@ -1100,7 +1379,9 @@ function drawPhaseShield(glass,light,{point},clock) {
         const phi=i*TAU/6;
         path.push(surface(a+.29*Math.sin(phi),clamp(.19+row*.416+.262*Math.cos(phi),0,Math.PI/2)));
       }
-      for (let i=0;i<6;i++) light.bar(path[i],path[(i+1)%6],.021,cyan,1,.53);
+      const depth=dot(add(path[0],center,-1),view.Z);
+      const opacity=.28-.11*smoothstep(clamp(.5+depth*.41,0,1));
+      for (let i=0;i<6;i++) light.bar(path[i],path[(i+1)%6],.018,cyan,1,opacity);
     }
   }
   light.glow(point(0,0,2.77),.92,cyan,.55);
@@ -1114,23 +1395,26 @@ function drawConfetti(solid,light,race,view) {
     const x=(rng()*2.66-1.86)*z/view.focus+.25*Math.sin(i+elapsed*1.6);
     const y=(wrap(rng()*1.16-elapsed*(.082+.096*rng()),1.16)-.52)*2*z/view.focus;
     const sx=640+360*view.focus*x/z,sy=360-360*view.focus*y/z;
-    if (sx>306 && sx<626 && sy>142 && sy<296) continue;
+    if (sx>272 && sx<663 && sy>127 && sy<312) continue;
+    if (sx>209 && sx<542 && sy>555 && sy<688) continue;
+    if (sx<356 && sy<109) continue;
     if (z<19 && sy>290 && sy<625 && sx>35 && sx<823 && (sy>457 || i%19!==0)) continue;
     const p=add(add(add(view.eye,view.X,x),view.Y,y),view.Z,z);
-    const color=i%3?'#ffbf38':cyan;
+    const color=[RED,GOLD,TEAL,'#E86A33',JADE][i%5];
     const axis=blendAxis(view.X,view.Y,race.clock*2.3+i);
-    if (i%9===0) {
+    if (i%7===0) {
       let last=p;
       for (let j=1;j<=7;j++) {
         const next=add(add(p,axis,j*.054),view.Y,.082*Math.sin(j*1.43+i));
-        solid.bar(last,next,.036,color,1);
+        solid.bar(last,next,.042,color,1);
         last=next;
       }
     } else if (i%4===0) {
-      for (const dir of [view.X,view.Y]) light.bar(add(p,dir,-.063),add(p,dir,.063),.016,ice,1);
-      light.glow(p,.48,color,.89);
+      for (const dir of [view.X,view.Y]) {
+        light.bar(add(p,dir,-.125),add(p,dir,.125),.030,color,1);
+      }
     } else {
-      solid.bar(p,add(p,axis,.049+rng()*.112),.042,color,1);
+      solid.bar(p,add(p,axis,.066+rng()*.152),.075,color,1);
     }
   }
 }

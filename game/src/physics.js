@@ -1,6 +1,6 @@
-import { GRID, PODIUM, RACE, TAU, TURBO, clamp, delta, smoothstep, wrap } from './config.js';
-import { add, blendAxis, cross, dot, kartFrame, roadPoint } from './track.js';
-import { updateItems, useKartItem } from './items.js';
+import { GRID, MEDALS, PODIUM, RACE, SURFACES, TAU, TURBO, clamp, delta, smoothstep, wrap } from './config.js';
+import { add, blendAxis, cross, dot, kartFrame, onGripStrip, roadPoint } from './track.js';
+import { crossesBoostPad, updateItems, useKartItem } from './items.js';
 import { updateAiDrivers } from './ai.js';
 
 const dt = RACE.step;
@@ -8,7 +8,7 @@ const width = RACE.kartHalfWidth, length = RACE.kartHalfLength;
 const pairWidth = 2*width + RACE.pairMargin, pairLength = 2*length + RACE.pairMargin;
 
 export function stepRacePhysics(race, controls) {
-  if (race.frozen || race.paused) return;
+  if (race.frozen || race.paused || race.hub) return;
   race.clock += dt;
   if (race.phase === 'countdown') {
     const count = Math.ceil(race.countdown);
@@ -136,16 +136,16 @@ export function separateKartPairs(race) {
       for (let j = 0; j < i; j++) {
         const lead = running[j];
         const ds = delta(k.s, lead.s, track.length), dd = k.d - lead.d;
-        if (pairGap(track, k, lead) >= 0) continue;
+        if (pairGap(track, k, lead) >= RACE.pairMargin) continue;
         contact = true;
         const normal = Math.hypot(dd/pairWidth, ds/pairLength) || 1;
         const lateral = Math.abs(dd/pairWidth) / normal;
         const dir = Math.sign(dd) || (k.id % 2 ? 1 : -1);
         const canMove = Math.abs(k.d + dir*.45) < safeHalfWidth(k);
         if (pass < 7 && lateral > .47 && canMove && k.shortcut === lead.shortcut) {
-          k.d += dir * lateral * Math.max(.22, pairWidth - Math.abs(dd) + .025);
+          k.d += dir * lateral * Math.max(.22, pairWidth - Math.abs(dd) + .325);
         } else {
-          const shift = Math.max(.48, pairLength - Math.abs(ds) + .03);
+          const shift = Math.max(.48, pairLength - Math.abs(ds) + .33);
           const lappedAhead = pass<12 && lead.s-k.s > track.length/2 && ds>.00001;
           k.s += lappedAhead ? shift : -shift;
           k.speed = Math.min(k.speed, lead.speed*.99 + .05);
@@ -176,7 +176,7 @@ export function triggerSpinOnce(k) {
 
 export function createKart(id) {
   return {
-    id, ...GRID[id], previousS: -1, h: .625, speed: 0, side: 0, bend: 0, yaw: !id ? .185 : 0, roll: 0,
+    id, pilot:id, ...GRID[id], previousS: -1, h: .625, speed: 0, side: 0, bend: 0, yaw: !id ? .185 : 0, roll: 0,
     lap: 1, place: 4, time: 0, best: Infinity, split: 0, finished: false,
     shortcut: false, drifting: false, sign: 0, charge: 0, tier: 0, bursts: 0,
     turbo: 0, power: 0, pad: 0, overdrive: 0, tow: 0, spark: 0, braking: false,
@@ -195,7 +195,7 @@ export function updateStandings(race) {
   if (race.phase === 'finished') {
     race.podium = order.map((driver,index) => {
       const stand = PODIUM[index];
-      return { ...createKart(driver.id), ...stand, place:index+1, h:stand.deck+.46, clearance:.46 };
+      return { ...createKart(driver.id), pilot:driver.pilot, ...stand, place:index+1, h:stand.deck+.46, clearance:.46 };
     });
   }
 }
@@ -206,6 +206,24 @@ export function kartPose(track, k) {
   const T = blendAxis(f.T, f.N, yaw);
   const N = blendAxis(blendAxis(f.N, f.T, -yaw), f.B, k.roll);
   return { p: roadPoint(f, k.d, k.h), T, N, B: cross(T, N) };
+}
+
+export function medalForTime(track,time) {
+  return time>0 ? MEDALS[track.targets.findIndex(limit=>time<=limit)] ?? null : null;
+}
+
+export function raceGapSeconds(race) {
+  const player=race.karts[0], rival=race.order[player.place===1?1:0];
+  if (player.finished && rival.finished) return rival.time-player.time;
+  if (rival.finished) return rival.time-race.time;
+  if (player.finished) return race.time-player.time;
+  const pace=Math.max(5,rival.speed)*(rival.shortcut?race.track.bridgeRatio:1);
+  return (player.s-rival.s)/pace;
+}
+
+export function kartSurface(track,k) {
+  if (k.shortcut || track.pads.some(pad=>crossesBoostPad(track,k,pad))) return 'BOOST';
+  return onGripStrip(track,k.s)?'GRIP':'TILE';
 }
 
 export function getTelemetry(race, cameraHeight) {
@@ -223,7 +241,9 @@ export function getTelemetry(race, cameraHeight) {
     phase, lap: player.lap, place: player.place, speedKmh: Math.round(player.speed*3.6),
     item: player.item, minHoverClearance, minPairGap: Number.isFinite(minPairGap) ? minPairGap : track.length,
     maxWallOverflow, minCameraHeight: cameraHeight, spinCount: player.spinCount,
-    raceTime: player.time || race.time, finished: player.finished
+    raceTime: player.time || race.time, finished: player.finished, hub:!!race.hub,
+    track:track.name, weather:race.weather.name, pilot:player.pilot, surface:kartSurface(track,player),
+    gapSeconds:raceGapSeconds(race), medal:medalForTime(track,player.time), driftTier:player.tier
   });
 }
 
@@ -261,8 +281,9 @@ function advanceKart(race, k, input) {
   const steer = k.spin ? 0 : input.steer;
   const curve = kartFrame(track, k).curvature;
   k.braking = input.brake;
-  updateDrift(race, k, input.drift, steer);
-  const grip = k.drifting ? 1.28 : 1;
+  const surface=SURFACES[kartSurface(track,k)];
+  updateDrift(race, k, input.drift, steer, surface.charge);
+  const grip = (k.drifting ? 1.28 : 1)*surface.grip;
   const slip = k.drifting ? -.42*k.sign : -clamp(curve*48, -1, 1)*1.15;
   const control = (steer*8.8*grip + slip) * Math.min(1, k.speed/12);
   k.side += (control - k.side) * (k.drifting ? .076 : .132);
@@ -271,7 +292,7 @@ function advanceKart(race, k, input) {
   k.roll += ((k.drifting ? -.145*k.sign : -.009*k.side) - k.roll)*.13;
   const thrust = (k.turbo ? TURBO[k.power].gain : 0) + (k.pad ? 9 : 0);
   const core = k.overdrive ? 21 + 54*Math.max(0, (k.overdrive-1.56)/.49) : 0;
-  const cruise = RACE.topSpeed * (input.pace ?? 1) * (k.shortcut ? 1.48 : 1);
+  const cruise = RACE.topSpeed * (input.pace ?? 1) * (k.shortcut ? 1.37 : 1) * surface.speed;
   const target = k.spin ? 5 : input.brake ? 0 : (input.gas || core || thrust) ? cruise + thrust + core : 0;
   const rate = input.brake ? 25 : core ? 310 : thrust ? 46 : k.speed > cruise+2 ? 32 : input.gas ? 10 : 6;
   k.speed += clamp(target-k.speed, -rate*dt, rate*dt);
@@ -280,11 +301,11 @@ function advanceKart(race, k, input) {
   k.s += k.speed * dt * (k.shortcut ? track.bridgeRatio : 1) / line;
 }
 
-function updateDrift(race, k, held, steer) {
+function updateDrift(race, k, held, steer, chargeRate) {
   if (held && !k.spin && k.speed > 9 && (k.drifting || Math.abs(steer) > .15)) {
     if (!k.drifting) k.sign = Math.sign(steer);
     k.drifting = true;
-    k.charge = Math.min(2.5, k.charge+dt);
+    k.charge = Math.min(2.5, k.charge+dt*chargeRate);
     k.tier = TURBO.findLastIndex(t => t.time <= k.charge);
     return;
   }

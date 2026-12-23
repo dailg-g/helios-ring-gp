@@ -1,37 +1,60 @@
-import { RACE, clamp, mix, smoothstep, wrap } from './config.js';
+import { COURSES, RACE, clamp, mix, smoothstep, wrap } from './config.js';
 
-export function buildHeliosTrack() {
-  const knots = [
+const circuits = [
+  [
     [0, 0, 0], [0, 0, 52], [-14, 2, 91], [-54, 5, 106],
     [-95, 5, 90], [-118, 4, 54], [-117, 2, 12], [-95, 2, -22],
     [-60, 3, -30], [-35, 4, -51], [-39, 10, -90], [-71, 16, -107],
     [-109, 21, -97], [-129, 24, -60], [-109, 25, -20], [-61, 23, -4],
     [3, 20, -25], [49, 16, -61], [47, 8, -106], [9, 3, -109],
     [2, 0, -69], [0, 0, -32]
-  ].map(([x, y, z]) => [x * .91, y, z * .91]);
+  ],
+  [
+    [0,0,0],[0,0,105],[-22,3,183],[-89,6,195],[-143,7,143],
+    [-39,6,74],[-44,3,11],[-218,2,-31],[-210,1,-103],[-37,2,-160],
+    [-32,7,-231],[-160,14,-370],[-265,23,-306],[-263,32,-202],
+    [-233,36,-146],[-175,38,-122],[-102,38,-191],[-86,35,-290],
+    [-60,30,-390],[24,20,-379],[50,11,-275],[0,3,-166],[0,0,-74],[0,0,-32]
+  ],
+  [
+    [0,0,0],[0,0,85],[-50,3,138],[-139,5,47],[-221,5,52],
+    [-330,5,162],[-415,2,122],[-432,2,17],[-331,0,-91],[-278,0,-49],
+    [-111,5,-65],[-112,14,-169],[-220,22,-116],[-230,26,-56],
+    [-155,29,-5],[-86,30,29],[8,30,-3],[76,29,-68],
+    [160,26,-130],[239,19,-53],[204,14,80],[127,9,116],
+    [88,4,48],[112,2,-62],[27,0,-139],[0,0,-76],[0,0,-32]
+  ]
+];
+
+export function buildHeliosTrack(id=0) {
+  const knots=circuits[id].map(([x,y,z])=>[x*.91,y,z*.91]);
   const route = tabulateCurve(knots.length, t => closedSpline(knots, t));
   const { markers, length } = route;
   const track = {
-    route, length, markers, halfWidth: RACE.halfWidth, gate: 0,
+    route, length, markers, id, ...COURSES[id], halfWidth: RACE.halfWidth, gate: 0,
     entry: markers[13] + 17, exit: markers[17] + 12,
-    tunnel: [markers[20] - 12, markers[21] - 17],
-    pads: [], boxes: []
+    tunnel: [markers.at(-3) - 12, markers.at(-2) - 17],
+    pads: [], boxes: [], grips:[[markers[1]+6,markers[3]-4],[markers[7],markers[8]+5],
+      [markers[10]-15,markers[11]],[markers[18]-13,markers[19]]]
   };
   const fork = sampleTrackFrame(track, track.entry);
   const join = sampleTrackFrame(track, track.exit);
   const a = roadPoint(fork, 5.25, .055);
   const b = roadPoint(join, 5.25, .055);
-  const c1 = add(a, fork.T, 23);
-  const c2 = add(b, join.T, -25);
+  const c1 = add(a, fork.T, [23,47,32][id]);
+  const c2 = add(b, join.T, -[25,40,34][id]);
   track.bridge = tabulateCurve(1, t => {
     const q = 1 - t;
     const p = a.map((v, i) => v*q*q*q + 3*c1[i]*q*q*t + 3*c2[i]*q*t*t + b[i]*t*t*t);
     const arch = Math.sin(Math.PI*t) ** 2;
-    p[1] += 3.4 * arch;
-    p[2] -= 12 * arch;
+    p[1] += [3.4,5,3][id] * arch;
+    p[2] -= [12,23,21][id] * arch;
     return p;
   }, 480);
   track.bridgeRatio = (track.exit - track.entry) / track.bridge.length;
+  const bounds=axis=>route.points.reduce(([lo,hi],p)=>[Math.min(lo,p[axis]),Math.max(hi,p[axis])],[Infinity,-Infinity]);
+  const [west,east]=bounds(0),[south,north]=bounds(2);
+  track.plan={x:(west+east)/2,z:(south+north)/2,w:east-west,h:north-south};
   const vista = markers[2] + 3;
   for (const [s, lane] of [[12, -2.4], [vista + 31, 3.2], [markers[5], 4],
     [markers[7] + 8, -4], [markers[10], 2],
@@ -53,6 +76,11 @@ export function buildHeliosTrack() {
     });
   }
   return track;
+}
+
+export function onGripStrip(track,distance) {
+  const s=wrap(distance,track.length);
+  return track.grips.some(([a,b])=>s>=a && s<=b);
 }
 
 export function sampleTrackFrame(track, distance) {

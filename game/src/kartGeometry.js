@@ -1,10 +1,10 @@
-import { TAU, TEAMS } from './config.js';
+import { GOLD, INK, IVORY, PINE, RED, TAU, TEAMS } from './config.js';
 import { add, cross, unit } from './track.js';
 
 export function buildKartMesh(id) {
   const hull = new Mesh(), team = TEAMS[id];
   const { paint, chassis, lamp, stripe } = team;
-  const carbon = '#0e192c', alloy = '#7895ad', black = '#071328';
+  const carbon=INK, alloy='#B88B5F', black=PINE;
   hull.loft([[ -1.84,.44,.09,.36 ],[-1.32,.74,.02,.52],[.7,.68,0,.48],[1.82,.27,.13,.33]], chassis);
   hull.loft([[-1.61,.51,.18,.48],[-.56,.76,.1,.75],[.56,.61,.12,.65],[1.78,.28,.17,.48]], paint);
   hull.loft([[.42,.25,.42,.74],[1.48,.19,.29,.55],[1.93,.13,.24,.44]], stripe);
@@ -17,10 +17,10 @@ export function buildKartMesh(id) {
     hull.bar([-.136,.707+j*.031,z],[.136,.707+j*.031,z],.042,carbon);
   }
   hull.ellipsoid([0,.96,-.22],[.315,.32,.32],black,16,7);
-  hull.ellipsoid([0,1.19,-.18],[.345,.35,.335],stripe,20,12);
-  hull.ellipsoid([0,1.212,-.06],[.36,.212,.295],'#123451',20,8,-1);
-  hull.ellipsoid([0,1.235,.005],[.345,.14,.26],'#25cfe8',20,8,-1);
-  hull.ellipsoid([0,1.41,-.19],[.093,.144,.26],paint,16,8);
+  hull.ellipsoid([0,1.19,-.18],[.345,.35,.335],id===3?IVORY:id?paint:stripe,20,12);
+  hull.ellipsoid([0,1.212,-.06],[.36,.212,.295],INK,20,8,-1);
+  hull.ellipsoid([0,1.235,.005],[.345,.14,.26],GOLD,20,8,-1);
+  hull.ellipsoid([0,1.41,-.19],[.093,.144,.26],id===3?RED:id?stripe:IVORY,16,8);
   hull.tube([0,1.062,-.18],[0,1,0],.328,.061,20,chassis);
   hull.tube([0,1.083,-.18],[0,1,0],.331,.014,20,lamp,1);
   hull.bar([0,1.422,-.434],[0,1.193,-.512],.073,paint);
@@ -69,10 +69,10 @@ function buildVectorTurbine(mesh,x,lamp,side) {
 }
 
 export function buildPodMesh(mesh, team, side, z) {
-  const x = .798*side, axis = [0,1,0], metal = '#6f8aa3';
+  const x = .798*side, axis = [0,1,0], metal = '#AF8A62';
   mesh.bar([side*.4,.288,z+.13],[x,.262,z],.208,team.chassis);
   mesh.bar([side*.42,.356,z-.18],[x,.36,z],.128,metal);
-  mesh.tube([x,.21,z],axis,.33,.31,14,'#101929');
+  mesh.tube([x,.21,z],axis,.33,.31,14,INK);
   mesh.tube([x,.111,z],axis,.348,.118,14,metal);
   mesh.tube([x,.214,z],axis,.34,.076,14,team.lamp,1);
   mesh.tube([x,.319,z],axis,.351,.115,14,team.chassis);
@@ -92,9 +92,9 @@ export function buildWingAndTail(mesh, team) {
   for (const s of [-1,1]) {
     mesh.bar([s*.288,.613,-1.464],[s*.34,.985,-1.622],.114,chassis);
     mesh.bar([s*.288,.645,-1.464],[s*.34,.966,-1.622],.059,stripe);
-    mesh.bar([s*.216,.627,-1.822],[s*.519,.614,-1.822],.071,'#ff2547',1);
+    mesh.bar([s*.216,.627,-1.822],[s*.519,.614,-1.822],.071,RED,1);
     mesh.bar([s*.288,.645,-1.853],[s*.48,.64,-1.853],.026,'#ffc2ac',1);
-    mesh.loft([[-1.924,.055,.819,1.059],[-1.556,.046,.751,1.143],[-1.352,.043,.84,1.003]],stripe,s*.994);
+    mesh.loft([[-1.924,.055,.819,1.059],[-1.556,.046,.751,1.143],[-1.352,.043,.84,1.003]],team.name==='NOVA'?RED:stripe,s*.994);
     mesh.bar([s*.953,1.026,-1.912],[s*.998,1.056,-1.57],.038,lamp,1);
   }
   mesh.loft([[-1.872,.996,.79,.861],[-1.636,.946,.787,.855]],chassis);
@@ -104,7 +104,7 @@ export function buildWingAndTail(mesh, team) {
     mesh.bar([s*.58,1.019,-1.81],[s*.726,1.015,-1.49],.031,chassis);
     mesh.bar([s*.44,.985,-1.876],[s*.921,.985,-1.876],.046,stripe);
   }
-  mesh.box([0,.944,-1.876],[.487,.245,.048],chassis);
+  mesh.box([0,.944,-1.876],[.487,.245,.048],INK);
   for (const s of [-1,1]) {
     mesh.bar([s*.269,.982,-1.884],[s*.423,.982,-1.884],.038,lamp,1);
   }
@@ -118,7 +118,7 @@ function addRaceNumber(mesh,number) {
       for (let i=0;i<stroke.length;i+=2) {
         const y=3-Number(stroke[i+1]);
         const b=point(cx+(Number(stroke[i])-2+.18*y)*scale,cy+y*scale);
-        if (a) mesh.bar(a,b,1.13*scale,'#ffffff',1);
+        if (a) mesh.bar(a,b,1.26*scale,IVORY,1);
         a=b;
       }
     }
@@ -127,9 +127,9 @@ function addRaceNumber(mesh,number) {
   mark(-.083,.943,.025,0,aft);
   mark(.083,.943,.025,number,aft);
   for (const side of [-1,1]) {
-    mesh.box([side*.913,.409,0],[.097,.329,.704],'#133048');
+    mesh.box([side*.913,.409,0],[.097,.329,.704],INK);
     const point=(u,v)=>[side*.964,v,u*side];
-    mesh.quad(point(-.35,.246),point(.35,.246),point(.35,.575),point(-.35,.575),'#133048');
+    mesh.quad(point(-.35,.246),point(.35,.246),point(.35,.575),point(-.35,.575),INK);
     mark(-.093,.41,.031,0,point);
     mark(.093,.41,.031,number,point);
   }

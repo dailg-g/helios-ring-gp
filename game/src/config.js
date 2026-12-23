@@ -5,23 +5,44 @@ export const RACE = Object.freeze({
   invulnerability: 1.8, bank: 28 * Math.PI / 180
 });
 
+export const INK='#3B261B', PAPER='#F3EAD8', IVORY='#FCF7EC', RED='#C84B31';
+export const PINE='#1D4E47', TEAL='#2C7A70', JADE='#52A896', GOLD='#E5AE32';
 export const TEAMS = [
-  { name: 'VALKYR', paint: '#f4f7fa', chassis: '#18344b', stripe: '#ff5a2e', lamp: '#4dffff', map: '#ffffff' },
-  { name: 'COBALT', paint: '#2e7bff', chassis: '#122552', stripe: '#ccddf4', lamp: '#30f6ff', map: '#438aff' },
-  { name: 'MANTIS', paint: '#38e592', chassis: '#192933', stripe: '#bcff46', lamp: '#ffc443', map: '#38f5a5' },
-  { name: 'NOVA', paint: '#a855f7', chassis: '#361867', stripe: '#ffabd9', lamp: '#85ffff', map: '#db7bff' }
+  { name:'VALKYR', paint:IVORY, chassis:INK, stripe:RED, lamp:GOLD, map:IVORY },
+  { name:'COBALT', paint:'#2563A8', chassis:PINE, stripe:IVORY, lamp:'#88e3dc', map:'#2563A8' },
+  { name:'MANTIS', paint:'#359678', chassis:PINE, stripe:GOLD, lamp:IVORY, map:'#359678' },
+  { name:'NOVA', paint:'#7E4A8C', chassis:'#482741', stripe:IVORY, lamp:'#fa8761', map:'#7E4A8C' }
 ];
 
+export const COURSES = [
+  { name:'SOLAR', tile:TEAL, rail:GOLD, stripe:RED, mapColor:TEAL, targets:[113,132,164] },
+  { name:'BASALT', tile:'#B55339', rail:PINE, stripe:GOLD, mapColor:RED, targets:[235,275,345] },
+  { name:'ATELIER', tile:'#CF942A', rail:INK, stripe:TEAL, mapColor:'#C68F1F', targets:[255,300,375] }
+];
+export const WEATHER = [
+  { name:'SUNLIT', paper:PAPER, light:[-.64,.86,-.35], tint:[1,.99,.96], fog:168, sun:[.72,.7] },
+  { name:'HAZE', paper:'#E4DFD3', light:[.38,.9,.4], tint:[.88,.96,1], fog:84, sun:[.31,.72] },
+  { name:'DUSK', paper:'#F2D3B1', light:[.85,.39,-.3], tint:[1,.87,.74], fog:141, sun:[.22,.53] }
+];
+export const SURFACES = {
+  TILE:{grip:1,speed:1,charge:1}, GRIP:{grip:1.22,speed:.97,charge:1.38},
+  BOOST:{grip:1.07,speed:1.08,charge:1.05}
+};
+export const MEDALS=['GOLD','SILVER','BRONZE'];
+export const SETUPS=COURSES.length*WEATHER.length*TEAMS.length;
+export const WINDOWS=[[9,69,309,148],[326,69,309,148],[643,69,309,148],[960,69,311,148]];
+export const HERO=[0,225,1280,495];
+
 export const ITEMS = {
-  core: { name: 'OVERDRIVE CORE', color: '#ffb134' },
-  pulse: { name: 'ION PULSE', color: '#dc80ff' },
-  shield: { name: 'PHASE SHIELD', color: '#48edff' }
+  core: { name: 'OVERDRIVE CORE', color:GOLD },
+  pulse: { name: 'ION PULSE', color:RED },
+  shield: { name: 'PHASE SHIELD', color:JADE }
 };
 export const TURBO = [
-  { time: 0, duration: 0, gain: 0, color: '#77b0cf' },
-  { time: .46, duration: .62, gain: 5, color: '#4dffff' },
-  { time: 1.18, duration: 1.04, gain: 9, color: '#ffa02e' },
-  { time: 2.15, duration: 1.54, gain: 14, color: '#cf69ff' }
+  { time: 0, duration: 0, gain: 0, color:IVORY },
+  { time: .46, duration: .62, gain: 5, color:'#7DE5C7' },
+  { time: 1.18, duration: 1.04, gain: 9, color:GOLD },
+  { time: 2.15, duration: 1.54, gain: 14, color:RED }
 ];
 export const GRID = [
   { s: -26.9, d: 2.2 }, { s: -22.4, d: -4.68 },

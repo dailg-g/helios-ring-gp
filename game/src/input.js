@@ -5,7 +5,8 @@ export function bindRaceInput(canvas, readRace, action, unlock) {
   const drive=['KeyW','KeyS','KeyA','KeyD','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','ShiftLeft','ShiftRight','Space'];
   const commands={
     Enter:'play', NumpadEnter:'play', KeyR:'restart', KeyM:'mute', KeyP:'pause',
-    Escape:'pause', KeyE:'item', KeyK:'item'
+    Escape:'pause', KeyE:'item', KeyK:'item', KeyC:'pilot', KeyT:'track', KeyY:'weather',
+    KeyB:'standings',KeyV:'podium',KeyH:'hub'
   };
   let hover=null, use=false;
   function press(command) {
@@ -13,7 +14,7 @@ export function bindRaceInput(canvas, readRace, action, unlock) {
     if (command==='item') {
       if (readRace().phase==='racing' && !readRace().paused) use=true;
     } else {
-      if (command==='restart' || command==='play') use=false;
+      if (command==='restart' || command==='play' || command==='hub') use=false;
       action(command);
     }
   }
